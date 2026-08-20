@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Mi cuenta — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/lib/qrcode.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+</head>
+<body>
+<main class="container">
+  <div class="tabs" style="margin-top:14px">
+    <button data-tab="compras" class="active">🛒 Compras</button>
+    <button data-tab="ventas">🃏 Ventas</button>
+    <button data-tab="perfil">👤 Perfil</button>
+  </div>
+  <section id="tab-compras"></section>
+  <section id="tab-ventas" hidden></section>
+  <section id="tab-perfil" hidden></section>
+</main>
+
+<dialog id="dlg-relistar">
+  <h3>Re-listar cartón</h3>
+  <p class="muted">Se envía de nuevo a moderación con las mismas fotos.</p>
+  <label class="field"><span>Nueva fecha de término</span>
+    <input type="datetime-local" id="relistar-fecha" required>
+  </label>
+  <div class="btnrow">
+    <button class="btn" id="relistar-ok">Re-listar</button>
+    <button class="btn sec" onclick="document.getElementById('dlg-relistar').close()">Cancelar</button>
+  </div>
+</dialog>
+
+<script>
+let miId = null;
+
+// ---------------- COMPRAS ----------------
+
+function qrSVG(texto) {
+  try {
+    const qr = qrcode(0, "M");
+    qr.addData(texto);
+    qr.make();
+    return qr.createSvgTag({ cellSize: 5, margin: 2 });
+  } catch (_) { return ""; }
+}
+
+function cardCompra(o) {
+  const a = o.expand?.auction;
+  if (!a) return "";
+  const foto = a.fotos?.[0] ? `<img class="foto-mini" src="${fotoURL(a, a.fotos[0], "300x300")}">` : "";
+  let cuerpo = "";
+
+  if (o.status === "esperando_carton") {
+    cuerpo = `<p class="muted">El vendedor tiene hasta el <b>${fechaLarga(o.carton_deadline)}</b> para dejar el cartón
+      en ${esc(tiendaDe(o).tienda)}. Tu reloj de pago inicia cuando llegue — te avisamos por WhatsApp.</p>
+      ${btnCancelarGanador(o)}`;
+  } else if (o.status === "pendiente_pago") {
+    const zo = tiendaDe(o);
+    const pago = zo.pago || INFO.pago || {};
+    cuerpo = `
+      <p><b>Paga antes del ${fechaLarga(o.pay_deadline)}</b> ${o.prorroga ? '<span class="badge info">con prórroga</span>' : ""}</p>
+      <p>1) SPEI a la cuenta única — monto <b>exacto</b>:</p>
+      <div class="row">
+        <span class="copy-chip" onclick="copiar('${o.monto_final}','Monto copiado ✓')">💰 ${mxn(o.monto_final)}</span>
+        ${pago.clabe ? `<span class="copy-chip" onclick="copiar('${pago.clabe}','CLABE copiada ✓')">🏦 CLABE ${pago.clabe}</span>` : ""}
+        ${pago.cuenta ? `<span class="copy-chip" onclick="copiar('${pago.cuenta}','Cuenta copiada ✓')">🏧 Cuenta ${pago.cuenta}</span>` : ""}
+      </div>
+      ${pago.banco ? `<small class="muted">${esc(pago.banco)} · ${esc(pago.titular || "")}${pago.cuenta ? ` · usa 🏧 <b>Cuenta</b> si tienes ${esc(pago.banco)} (más rápido), o 🏦 <b>CLABE</b> desde cualquier banco` : ""}</small>` : ""}
+      <p>2) O en efectivo en ${esc(zo.tienda)} (${esc(zo.horario || INFO.horario_red_rabbit || "horario publicado")}).</p>
+      <p class="muted" style="font-size:.86rem">Tu pago lo confirma la moderación al verlo reflejado; entonces recibes tu código.</p>
+      ${(pago.contacto || INFO.contacto_phone) ? `<p style="font-size:.9rem">📩
+        <a href="${waMe(pago.contacto || INFO.contacto_phone, `Hola, aquí va mi comprobante de pago de la subasta ${numFmt(a.numero)} (${mxn(o.monto_final)})`)}" target="_blank">
+        <b>Manda tu comprobante por WhatsApp</b></a> — así se confirma más rápido.</p>` : ""}
+      ${INFO.soporte_phone ? `<p class="muted" style="font-size:.82rem">🤖
+        Los avisos te llegan de un número que es un <b>bot</b>: no recibe mensajes ni hay nadie leyendo del otro lado.
+        Para hablar con una persona (Link o el moderador) usa el WhatsApp de arriba o pregunta en la tienda.
+        <a href="${waMe(INFO.soporte_phone, "Hola, abro el chat para recibir mis avisos de subastas")}" target="_blank">Abrir el chat del bot</a>
+        de vez en cuando sí sirve: WhatsApp solo deja pasar avisos si le has escrito hace poco.</p>` : ""}
+      <div class="btnrow">
+        ${!o.prorroga ? `<button class="btn sm warn" onclick="necesitoTiempo('${o.id}')" ${o.prorroga_solicitada ? "disabled" : ""}>
+          ${o.prorroga_solicitada ? "⏳ Prórroga solicitada" : "🕐 Necesito más tiempo"}</button>` : ""}
+        ${btnCancelarGanador(o, true)}
+      </div>`;
+  } else if (o.status === "pagada" || o.status === "en_disputa") {
+    cuerpo = `
+      <div class="codigo-box">
+        <small class="muted">Tu código de recolección (regla 10)</small>
+        <div class="code">${esc(o.codigo_recoleccion)}</div>
+        ${qrSVG(o.codigo_recoleccion)}
+        <small class="muted">Preséntalo en ${esc(tiendaDe(o).tienda)} · ${esc(tiendaDe(o).horario || INFO.horario_red_rabbit || "")}</small>
+        ${o.recoleccion_deadline ? `<br><small class="muted">Recoge antes del ${fecha(o.recoleccion_deadline)} (después queda en resguardo)</small>` : ""}
+      </div>`;
+  } else if (o.status === "impago") {
+    cuerpo = `<p class="muted">El plazo venció sin pago. Conforme a la regla 11 aplica suspensión de 1 mes y 1 strike.</p>`;
+  } else if (o.motivo) {
+    cuerpo = `<p class="muted">${esc(o.motivo)}</p>`;
+  }
+
+  return `<div class="card">
+    <div class="row">
+      ${foto}
+      <div style="flex:1">
+        <span class="num-chip">${numFmt(a.numero)}</span> <b>${esc(a.titulo)}</b><br>
+        <span style="font-weight:800;color:var(--accent)">${mxn(o.monto_final)}</span>
+        ${badgeOrden(o.status)}
+      </div>
+    </div>
+    ${cuerpo}
+  </div>`;
+}
+
+function btnCancelarGanador(o, sec) {
+  return `<button class="btn sm ${sec ? "sec" : "sec"}" onclick="cancelarGanador('${o.id}','${o.created}')">Cancelar compra</button>`;
+}
+
+async function cancelarGanador(id, created) {
+  const horas = INFO.plazos?.cancelacion_horas || 24;
+  const dentro = ahoraServidor() - parseDT(created).getTime() <= horas * 3600 * 1000;
+  const msg = dentro
+    ? `Cancelar dentro de las ${horas} horas del cierre no genera strike; el lote se ofrece al segundo lugar. ¿Cancelar?`
+    : "⚠️ Ya pasó la ventana de cancelación: cancelar cuenta como IMPAGO (suspensión 1 mes + 1 strike, y el vendedor puede pedir la garantía). ¿Seguro?";
+  if (!confirm(msg)) return;
+  try {
+    const r = await pb.send(`/api/x/ordenes/${id}/cancelar-ganador`, { method: "POST" });
+    toast(r.mensaje || "Listo");
+    cargarCompras();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function necesitoTiempo(id) {
+  if (!confirm("Se avisará a la moderación que necesitas más días (esto cuenta como tu aviso previo de la regla 9). ¿Continuar?")) return;
+  try {
+    const r = await pb.send(`/api/x/ordenes/${id}/necesito-tiempo`, { method: "POST" });
+    toast(r.mensaje || "Aviso registrado ✓");
+    cargarCompras();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function cargarCompras() {
+  const cont = document.getElementById("tab-compras");
+  const [ordenes, pujas, ofertas] = await Promise.all([
+    pb.collection("orders").getFullList({ filter: `comprador = "${miId}"`, sort: "-created", expand: "auction" }),
+    pb.collection("bids").getList(1, 20, { filter: `user = "${miId}"`, sort: "-created", expand: "auction" }),
+    pb.collection("orders").getFullList({ filter: `oferta_user = "${miId}" && status = 'oferta_2do_lugar'`, sort: "-created", expand: "auction" }),
+  ]);
+
+  // La tienda de CADA orden: punto de entrega, horario y cuenta bancaria
+  // salen de ahí, no de la configuración general.
+  await asegurarTiendas([...ordenes, ...ofertas].map((o) => o.zona));
+
+  // Segunda oportunidad viva: antes solo existía en el WhatsApp; si el
+  // mensaje se traspapelaba, la oferta moría en silencio (audit "Después")
+  let ofertasHtml = "";
+  for (const of of ofertas) {
+    const a = of.expand?.auction;
+    if (!a || !of.oferta_token) continue;
+    ofertasHtml += `<div class="card" style="border-color:var(--accent)">
+      <div class="row spread">
+        <span>🥈 <b>El lote te corresponde:</b> <span class="num-chip">${numFmt(a.numero)}</span> ${esc(a.titulo)}</span>
+        <b style="color:var(--accent)">${mxn(of.oferta_monto)}</b>
+      </div>
+      <p class="muted">El primer lugar canceló; es tuyo al precio de TU última puja.
+        Expira: <b>${fechaLarga(of.oferta_expira)}</b> · <span class="countdown" data-of="${of.id}"></span></p>
+      <div class="btnrow">
+        <button class="btn sm" onclick="responderOferta('${of.oferta_token}','aceptar')">✅ Acepto</button>
+        <button class="btn sm sec" onclick="responderOferta('${of.oferta_token}','rechazar')">No me interesa</button>
+      </div>
+    </div>`;
+  }
+
+  const activasIds = new Set();
+  let pujasHtml = "";
+  for (const b of pujas.items) {
+    const a = b.expand?.auction;
+    if (!a || a.status !== "activa" || activasIds.has(a.id)) continue;
+    activasIds.add(a.id);
+    const lider = a.lider === miId;
+    pujasHtml += `<a class="card flat row spread" href="/subasta.html?id=${a.id}" style="display:flex;color:inherit">
+      <span><span class="num-chip">${numFmt(a.numero)}</span> ${esc(a.titulo)}</span>
+      <span>${lider ? '<span class="badge ok">Vas ganando 👑</span>' : '<span class="badge warn">Superado</span>'}
+      <b>${mxn(a.precio_actual)}</b></span></a>`;
+  }
+
+  cont.innerHTML = `
+    ${ofertasHtml}
+    ${pujasHtml ? `<h2>Pujas activas</h2>${pujasHtml}` : ""}
+    <h2 style="margin-top:14px">Mis compras</h2>
+    ${ordenes.map(cardCompra).join("") || `<div class="empty"><div class="big">🛒</div>Aún no ganas ninguna subasta.<br><a href="/">Ve las activas</a></div>`}`;
+
+  for (const of of ofertas) {
+    const el = cont.querySelector(`[data-of="${of.id}"]`);
+    if (el) montarCountdown(el, of.oferta_expira);
+  }
+}
+
+async function responderOferta(token, accion) {
+  const msg = accion === "aceptar"
+    ? "Aceptas comprar al precio de tu última puja (compromiso de compra, regla 3). ¿Confirmar?"
+    : "¿Seguro que no lo quieres? El vendedor podrá re-listar el cartón.";
+  if (!confirm(msg)) return;
+  try {
+    await pb.send(`/api/x/oferta/${token}/${accion}`, { method: "POST" });
+    toast(accion === "aceptar" ? "¡Es tuyo! Sigue la orden aquí abajo ✓" : "Registrado ✓");
+    cargarCompras();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// ---------------- VENTAS ----------------
+
+function cardMiSubasta(a, bloqueadas, yaRelistadas) {
+  const foto = a.fotos?.[0] ? `<img class="foto-mini" src="${fotoURL(a, a.fotos[0], "300x300")}">` : "";
+  let acciones = "";
+  if (["enviada", "rechazada"].includes(a.status)) {
+    acciones = `<a class="btn sm sec" href="/vender.html?edit=${a.id}">✏️ ${a.status === "rechazada" ? "Corregir y reenviar" : "Editar"}</a>
+      <button class="btn sm sec" onclick="retirarSubasta('${a.id}')">🗑️ Retirar</button>`;
+  } else if (a.status === "activa") {
+    acciones = `<a class="btn sm sec" href="/subasta.html?id=${a.id}">Ver en vivo · ${mxn(a.num_pujas ? a.precio_actual : a.monto_inicio)}</a>`;
+  } else if (["cerrada", "cancelada"].includes(a.status) && !bloqueadas.has(a.id)) {
+    // Re-listable si no hay una orden en curso o concluida en venta/garantía
+    // Y si no se re-listó ya: el cartón es UNO, y dejar el botón vivo en cada
+    // cierre sin venta permitía publicar la misma carta varias veces. La vieja
+    // se queda como historial con su etiqueta; el botón vive en la más nueva.
+    acciones = yaRelistadas.has(a.id)
+      ? `<span class="badge info">🔁 re-listada</span>`
+      : `<button class="btn sm sec" onclick="abrirRelistar('${a.id}')">🔁 Re-listar</button>`;
+  }
+  return `<div class="card">
+    <div class="row">
+      ${foto}
+      <div style="flex:1">
+        <span class="num-chip">${numFmt(a.numero)}</span> <b>${esc(a.titulo)}</b><br>
+        ${badgeSubasta(a.status)}
+        ${a.moderacion_nota ? `<br><small style="color:var(--warn)">📝 ${esc(a.moderacion_nota)}</small>` : ""}
+      </div>
+    </div>
+    <div class="btnrow">${acciones}</div>
+  </div>`;
+}
+
+function cardVenta(o) {
+  const a = o.expand?.auction;
+  if (!a) return "";
+  let cuerpo = "";
+  if (o.status === "esperando_carton") {
+    cuerpo = `<p><b>Lleva el cartón a ${esc(tiendaDe(o).tienda)} antes del ${fechaLarga(o.carton_deadline)}</b> para activar el cobro
+      (regla 9). Recibirás <b>${mxn(o.payout_vendedor)}</b> al entregarse.</p>`;
+  } else if (o.status === "pendiente_pago") {
+    cuerpo = `<p class="muted">El cartón ya está en ${esc(tiendaDe(o).tienda)}; el comprador tiene hasta el
+      <b>${fecha(o.pay_deadline)}</b> para pagar.</p>`;
+  } else if (o.status === "pagada") {
+    cuerpo = `<p class="muted">Pagada ✓ — en cuanto el comprador la recoja se libera tu payout de <b>${mxn(o.payout_vendedor)}</b>.</p>`;
+  } else if (o.status === "impago") {
+    cuerpo = `
+      <p><b>El ganador no pagó.</b> Acuerda la salida con la moderación (regla 12):</p>
+      <div class="btnrow">
+        <button class="btn sm" onclick="elegirGarantia('${o.id}')">🛡️ Pedir la garantía</button>
+        <button class="btn sm sec" onclick="elegirCancelar('${o.id}')">🔁 Cancelar y re-subastar</button>
+      </div>
+      <p class="hint">Garantía = 92 % de lo menor entre el remate y el 65 % del valor de referencia.
+      La cubre voluntariamente quien se quede el cartón (nadie está obligado); si nadie se anima,
+      cancelas y re-subastas sin strike.</p>`;
+  } else if (o.status === "impago_garantia") {
+    cuerpo = `<p class="muted">Garantía solicitada: la moderación busca quién la cubra voluntariamente
+      y coordina tu pago. Si nadie se anima, te avisará para cancelar y re-subastar.</p>`;
+  } else if (o.motivo) {
+    cuerpo = `<p class="muted">${esc(o.motivo)}</p>`;
+  }
+  return `<div class="card">
+    <div class="row spread">
+      <span><span class="num-chip">${numFmt(a.numero)}</span> <b>${esc(a.titulo)}</b></span>
+      ${badgeOrden(o.status)}
+    </div>
+    <p style="margin:.3em 0">Remate: <b>${mxn(o.monto_final)}</b> · tu 92 %: <b>${mxn(o.payout_vendedor)}</b></p>
+    ${cuerpo}
+  </div>`;
+}
+
+async function retirarSubasta(id) {
+  if (!confirm("¿Retirar esta subasta de la cola? (Si ya vendiste el cartón en persona, esto evita que se publique.)")) return;
+  try {
+    await pb.collection("auctions").delete(id);
+    toast("Retirada ✓");
+    cargarVentas();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function elegirGarantia(id) {
+  if (!confirm("Pedirás la garantía (92 % de lo menor entre remate y 65 % del valor de referencia). " +
+    "Queda sujeta a que alguien la cubra voluntariamente — la moderación busca interesado y coordina el pago; " +
+    "si nadie se anima, podrás cancelar y re-subastar. ¿Confirmar?")) return;
+  try {
+    const r = await pb.send(`/api/x/ordenes/${id}/elegir-garantia`, { method: "POST" });
+    toast(`Garantía solicitada: ${mxn(r.monto)}. La moderación busca quién la cubra.`);
+    cargarVentas();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function elegirCancelar(id) {
+  if (!confirm("La transacción se cancela y quedas libre de re-subastar el cartón. ¿Confirmar?")) return;
+  try {
+    await pb.send(`/api/x/ordenes/${id}/elegir-cancelar`, { method: "POST" });
+    toast("Cancelada. Puedes re-listar tu cartón desde esta pestaña ✓");
+    cargarVentas();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+let relistarId = null;
+function abrirRelistar(id) {
+  relistarId = id;
+  document.getElementById("dlg-relistar").showModal();
+}
+document.addEventListener("click", async (ev) => {
+  if (ev.target.id !== "relistar-ok") return;
+  const v = document.getElementById("relistar-fecha").value;
+  if (!v) { toast("Elige la fecha.", true); return; }
+  try {
+    await pb.send(`/api/x/subastas/${relistarId}/relistar`, {
+      method: "POST", body: { ends_at: mxLocalToISO(v) },
+    });
+    document.getElementById("dlg-relistar").close();
+    toast("Re-listada: va de nuevo a moderación ✓");
+    cargarVentas();
+  } catch (err) { toast(errMsg(err), true); }
+});
+
+async function cargarVentas() {
+  const cont = document.getElementById("tab-ventas");
+  const [subastas, ordenes, payouts] = await Promise.all([
+    pb.collection("auctions").getFullList({ filter: `vendedor = "${miId}"`, sort: "-created" }),
+    pb.collection("orders").getFullList({ filter: `vendedor = "${miId}"`, sort: "-created", expand: "auction" }),
+    pb.collection("payouts").getFullList({ filter: `beneficiario = "${miId}"`, sort: "-created" }),
+  ]);
+
+  await asegurarTiendas([...subastas, ...ordenes].map((r) => r.zona));
+
+  const tiposP = { venta: "Venta", garantia: "Garantía", reembolso: "Reembolso" };
+  const payoutsHtml = payouts.map((p) => `
+    <div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span>${tiposP[p.tipo] || p.tipo} <small class="muted">${fecha(p.created)}</small></span>
+      <span><b>${mxn(p.monto)}</b> ${p.status === "pagado" ? '<span class="badge ok">Pagado</span>' : '<span class="badge warn">Pendiente</span>'}</span>
+    </div>`).join("");
+
+  // Subastas con orden que impide re-listar (en curso, vendida o con garantía)
+  const bloqueantes = ["esperando_carton", "pendiente_pago", "pagada", "en_disputa",
+    "reembolso_pendiente", "entregada", "entregada_por_resguardo", "impago",
+    "impago_garantia", "oferta_2do_lugar"];
+  const bloqueadas = new Set(ordenes.filter((o) => bloqueantes.includes(o.status)).map((o) => o.auction));
+
+  // Originales que ya tienen re-lista viva: la nueva subasta apunta a la vieja
+  // con relist_of, y como ambas son del mismo vendedor, las dos están en esta
+  // misma lista. Solo una re-lista CANCELADA libera a su original.
+  const yaRelistadas = new Set(
+    subastas.filter((a) => a.relist_of && a.status !== "cancelada").map((a) => a.relist_of));
+
+  cont.innerHTML = `
+    <div class="row spread" style="margin-top:6px">
+      <h2 class="mb0">Mis subastas</h2>
+      <a class="btn sm" href="/vender.html">+ Nueva</a>
+    </div>
+    ${subastas.map((a) => cardMiSubasta(a, bloqueadas, yaRelistadas)).join("") || `<div class="empty"><div class="big">🃏</div>Aún no subes cartón.</div>`}
+    ${ordenes.length ? `<h2 style="margin-top:18px">Ventas en curso</h2>${ordenes.map(cardVenta).join("")}` : ""}
+    ${payouts.length ? `<div class="card"><h2>Mis pagos</h2>${payoutsHtml}</div>` : ""}`;
+}
+
+// ---------------- PERFIL ----------------
+
+async function cargarPerfil() {
+  const u = await pb.collection("users").getOne(miId);
+  const susp = u.suspendido_hasta && parseDT(u.suspendido_hasta) > new Date(ahoraServidor());
+  document.getElementById("tab-perfil").innerHTML = `
+  <div class="card">
+    <h2>Perfil</h2>
+    <p class="muted">WhatsApp: <b>${esc(u.phone)}</b> (es tu llave de acceso; para cambiarlo, contacta soporte)</p>
+    ${u.estado === "ban" ? `<p class="badge rojo">Cuenta suspendida definitivamente</p>` : ""}
+    ${susp ? `<p class="badge warn">Suspendida hasta ${fecha(u.suspendido_hasta)}</p>` : ""}
+    ${u.strikes > 0 ? `<p class="muted">Strikes de comprador: <b>${u.strikes}/3</b></p>` : ""}
+    ${u.strikes_vendedor > 0 ? `<p class="muted">Strikes de vendedor: <b>${u.strikes_vendedor}</b> ${u.strikes_vendedor >= 2 ? "(tus subastas requieren depósito previo del cartón)" : ""}</p>` : ""}
+    <form id="form-perfil">
+      <label class="field"><span>Alias público</span>
+        <input type="text" id="p-alias" maxlength="30" value="${esc(u.alias)}" required>
+      </label>
+      <label class="field"><span>CLABE para recibir tus pagos de vendedor <small class="muted">(18 dígitos, opcional)</small></span>
+        <input type="text" id="p-clabe" inputmode="numeric" maxlength="18" pattern="[0-9]{18}" value="${esc(u.clabe || "")}"
+          placeholder="También puedes cobrar en efectivo en la tienda">
+      </label>
+      <label class="field"><span>${u.password_propia ? "Cambiar contraseña" : "Contraseña"} <small class="muted">(opcional: para entrar sin mandar WhatsApp)</small></span>
+        <input type="password" id="p-pass" minlength="8" maxlength="72" autocomplete="new-password"
+          placeholder="${u.password_propia ? "Tienes una; escribe otra solo si quieres cambiarla" : "Mínimo 8 caracteres"}">
+        <div class="hint">Si la olvidas no pasa nada: entras con el botón de WhatsApp y pones una nueva aquí.</div>
+      </label>
+      <button class="btn">Guardar</button>
+    </form>
+  </div>
+  <div class="card center">
+    <button class="btn sec" onclick="salir()">Cerrar sesión</button>
+  </div>`;
+
+  document.getElementById("form-perfil").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const clabe = document.getElementById("p-clabe").value.replace(/\D/g, "");
+    if (clabe && clabe.length !== 18) { toast("La CLABE lleva 18 dígitos.", true); return; }
+    const pass = document.getElementById("p-pass").value;
+    if (pass && pass.length < 8) { toast("La contraseña necesita al menos 8 caracteres.", true); return; }
+    try {
+      await pb.collection("users").update(miId, {
+        alias: document.getElementById("p-alias").value.trim(),
+        clabe: clabe,
+      });
+      if (pass) {
+        // Cambiarla rota los tokens de las demás sesiones; esta se salva con
+        // el token fresco que devuelve la ruta.
+        const r = await pb.send("/api/x/mi/password", { method: "POST", body: { password: pass } });
+        if (r.token) pb.authStore.save(r.token, r.record);
+        document.getElementById("p-pass").value = "";
+        toast("Guardado ✓ — ya puedes entrar con tu contraseña");
+        cargarPerfil();
+        return;
+      }
+      toast("Guardado ✓");
+    } catch (err) { toast(errMsg(err), true); }
+  };
+}
+
+// ---------------- tabs ----------------
+
+iniciar("cuenta", async () => {
+  if (!logueado()) { irLogin(); return; }
+  miId = usuario().id;
+
+  const tabs = document.querySelectorAll(".tabs button");
+  const mostrar = (name) => {
+    tabs.forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    for (const s of ["compras", "ventas", "perfil"]) {
+      document.getElementById("tab-" + s).hidden = s !== name;
+    }
+    if (name === "compras") cargarCompras();
+    if (name === "ventas") cargarVentas();
+    if (name === "perfil") cargarPerfil();
+  };
+  tabs.forEach((b) => b.onclick = () => { location.hash = b.dataset.tab; mostrar(b.dataset.tab); });
+
+  const inicial = location.hash.replace("#", "");
+  mostrar(["compras", "ventas", "perfil"].includes(inicial) ? inicial : "compras");
+});
+</script>
+</body>
+</html>

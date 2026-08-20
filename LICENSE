@@ -1,0 +1,22 @@
+Copyright (c) 2026 Entropy. All rights reserved.
+
+SOURCE-AVAILABLE EVALUATION LICENSE
+
+This source code is published so that it can be read, studied, and evaluated
+(for example, by prospective employers, clients, and collaborators).
+
+Permission is granted to view the code and to clone it locally for the sole
+purposes of reading, evaluation, and running it locally for review.
+
+No other rights are granted. Without prior written permission from the
+copyright holder, you may not:
+
+  - use this software or any part of it in production or in any product
+    or service;
+  - copy, redistribute, sublicense, or sell the software or derivatives;
+  - create derivative works for any purpose other than local evaluation.
+
+Third-party components included in this repository (PocketBase JS SDK,
+qrcode.js) remain under their own licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.

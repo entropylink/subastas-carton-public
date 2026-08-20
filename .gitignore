@@ -1,0 +1,16 @@
+# Datos locales (la base de producción se respalda a B2, no a git)
+pb_data/
+pb_data_*/
+
+# Binario de PocketBase (se descarga por versión; ver README/DEPLOY)
+pocketbase.exe
+pocketbase
+
+# Archivos que vienen dentro del zip del binario
+CHANGELOG.md
+LICENSE.md
+
+# Fotos de prueba generadas por tests/gen-fotos.ps1
+tests/frente.jpg
+tests/reverso.jpg
+guias/

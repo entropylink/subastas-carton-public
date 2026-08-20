@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Entrar — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+  <style>
+    .btn-wa {
+      display: flex; align-items: center; justify-content: center; gap: 10px;
+      background: #25d366; color: #062e16; font-weight: 700; font-size: 1.05rem;
+      border: none; border-radius: 12px; padding: 15px 18px; width: 100%;
+      cursor: pointer; text-decoration: none; box-shadow: 0 4px 14px rgba(37, 211, 102, .35);
+    }
+    .btn-wa:hover { filter: brightness(1.06); }
+    .espera { display: flex; align-items: center; gap: 9px; justify-content: center; margin: 14px 0 4px; }
+    .punto {
+      width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+      animation: late 1.2s ease-in-out infinite;
+    }
+    .punto:nth-child(2) { animation-delay: .2s }
+    .punto:nth-child(3) { animation-delay: .4s }
+    @keyframes late { 0%, 100% { opacity: .25; transform: scale(.8) } 50% { opacity: 1; transform: scale(1) } }
+    @media (prefers-reduced-motion: reduce) { .punto { animation: none; opacity: .7 } }
+    .listo { color: var(--ok, #2f9e44); font-weight: 600; }
+    .manual {
+      background: var(--card-2, rgba(127,127,127,.08)); border: 1px solid var(--line);
+      border-radius: 10px; padding: 12px; margin-top: 14px; font-size: .87rem;
+    }
+    .manual code { word-break: break-all; }
+  </style>
+</head>
+<body>
+<main class="container" style="max-width:460px">
+  <div class="card" style="margin-top:24px">
+    <h1>Entrar</h1>
+    <p class="muted">Una sola cuenta con tu WhatsApp: por ahí llegan tus avisos, plazos y códigos de recolección (regla 1).</p>
+
+    <form id="paso1">
+      <label class="field"><span>Tu número de WhatsApp (10 dígitos)</span>
+        <input type="tel" id="phone" inputmode="numeric" pattern="[0-9]{10}" maxlength="10"
+               placeholder="4771234567" required autocomplete="tel-national">
+      </label>
+      <label class="field" id="zona-pass" hidden><span>Contraseña</span>
+        <input type="password" id="pass" maxlength="72" autocomplete="current-password">
+      </label>
+      <button class="btn block" id="btn1">Continuar</button>
+      <p class="center" style="margin-top:10px;font-size:.88rem">
+        <a href="#" id="toggle-pass">Tengo contraseña</a>
+      </p>
+    </form>
+
+    <!-- Login invertido: el código lo manda el usuario desde su WhatsApp -->
+    <div id="paso-wa" hidden>
+      <p class="muted">Toca el botón y dale <b>enviar</b> al mensaje que ya viene escrito.
+      Con eso confirmas que ese WhatsApp es tuyo y entras solo.</p>
+
+      <a class="btn-wa" id="link-wa" href="#" target="_blank" rel="noopener">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M17.5 14.4c-.3-.2-1.7-.9-2-1s-.5-.1-.7.1-.8 1-.9 1.2-.3.2-.6.1a8 8 0 0 1-4-3.5c-.3-.5.3-.5.8-1.5.1-.2 0-.4 0-.5L9.3 6.9c-.2-.5-.4-.4-.6-.4h-.5c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.5s1.1 2.9 1.2 3.1c.2.2 2.2 3.3 5.3 4.6 2 .8 2.7.9 3.7.8.6-.1 1.7-.7 2-1.4.2-.7.2-1.2.2-1.4-.1-.1-.3-.2-.6-.3z"/>
+          <path d="M12 2a10 10 0 0 0-8.6 15L2 22l5.1-1.3A10 10 0 1 0 12 2zm0 18.2c-1.6 0-3.1-.4-4.4-1.2l-.3-.2-3 .8.8-3-.2-.3A8.2 8.2 0 1 1 12 20.2z"/>
+        </svg>
+        Abrir WhatsApp y enviar
+      </a>
+
+      <div class="espera" id="espera">
+        <span class="punto"></span><span class="punto"></span><span class="punto"></span>
+        <span class="muted" id="espera-txt">Esperando tu mensaje…</span>
+      </div>
+
+      <!-- Nace oculto: si el número ya tiene cuenta se entra directo y esto
+           jamás se ve. Solo se revela para cuentas nuevas, ya con el mensaje
+           confirmado — un formulario menos que explicar. -->
+      <form id="paso-wa-form" hidden>
+        <label class="field" id="campo-alias"><span>Tu alias público <small class="muted">(así te ve la comunidad en las pujas)</small></span>
+          <input type="text" id="alias" maxlength="30" placeholder="p. ej. Charizard64">
+        </label>
+        <label class="field" style="display:flex;gap:10px;align-items:flex-start;font-weight:400">
+          <input type="checkbox" id="acepta" required style="width:auto;margin-top:4px;transform:scale(1.3)">
+          <span style="font-size:.9rem">Soy mayor de edad (o cuento con el consentimiento de mi padre/madre o tutor)
+          y acepto las <a href="/reglas.html" target="_blank">reglas</a> y el
+          <a href="/reglas.html#privacidad" target="_blank">aviso de privacidad</a>.</span>
+        </label>
+        <button class="btn block" id="btn-wa-entrar">Crear mi cuenta</button>
+      </form>
+
+      <div class="manual">
+        <b>¿No se abrió WhatsApp?</b> Mándale este mensaje al
+        <b id="wa-numero"></b> desde tu teléfono:<br>
+        <code id="wa-texto"></code>
+        <p style="margin:8px 0 0"><a href="#" id="copiar">Copiar mensaje</a> · <a href="#" id="otro-wa">Empezar de nuevo</a></p>
+      </div>
+    </div>
+
+    <!-- Flujo clásico: te llega el código y lo tecleas -->
+    <form id="paso2" hidden>
+      <p id="aviso-codigo" class="muted"></p>
+      <label class="field"><span>Código de 6 dígitos</span>
+        <input type="text" id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+               autocomplete="one-time-code" style="letter-spacing:.4em;text-align:center;font-size:1.4rem">
+      </label>
+      <label class="field"><span>Tu alias público <small class="muted">(solo la primera vez; así te ve la comunidad en las pujas)</small></span>
+        <input type="text" id="alias2" maxlength="30" placeholder="p. ej. Charizard64">
+      </label>
+      <label class="field" style="display:flex;gap:10px;align-items:flex-start;font-weight:400">
+        <input type="checkbox" id="acepta2" required style="width:auto;margin-top:4px;transform:scale(1.3)">
+        <span style="font-size:.9rem">Soy mayor de edad (o cuento con el consentimiento de mi padre/madre o tutor)
+        y acepto las <a href="/reglas.html" target="_blank">reglas</a> y el
+        <a href="/reglas.html#privacidad" target="_blank">aviso de privacidad</a>.</span>
+      </label>
+      <button class="btn block" id="btn2">Verificar y entrar</button>
+      <p class="center" style="margin-top:10px"><a href="#" id="reenviar">Pedir otro código</a></p>
+    </form>
+
+    <hr class="sep">
+    <p class="muted" style="font-size:.85rem">¿Problemas para entrar? Escríbenos al WhatsApp de soporte<span id="sop"></span>.</p>
+  </div>
+</main>
+
+<script>
+let telefono = "";
+let codigo = "";       // en modo invertido el navegador ya lo conoce (lo va a mandar el usuario)
+let otpId = "";
+let sondeo = null;     // setInterval del sondeo
+let confirmado = false;
+
+function pararSondeo() {
+  if (sondeo) { clearInterval(sondeo); sondeo = null; }
+}
+window.addEventListener("beforeunload", pararSondeo);
+
+// Entrada con contraseña (opcional): el que la registró en su perfil no
+// manda WhatsApp. La cuenta nace con un email derivado del teléfono, así que
+// la identidad para PocketBase se arma aquí mismo.
+async function entrarConPass() {
+  const pass = document.getElementById("pass").value;
+  if (!pass) { toast("Escribe tu contraseña.", true); return; }
+  const btn = document.getElementById("btn1");
+  btn.disabled = true;
+  try {
+    const r = await pb.collection("users").authWithPassword(`u${telefono}@subastas.local`, pass);
+    toast(`¡Bienvenido, ${r.record.alias}! 🐇`);
+    const next = new URLSearchParams(location.search).get("next");
+    setTimeout(() => { location.href = next || "/"; }, 600);
+  } catch (err) {
+    // Genérico a propósito (no revelar qué números tienen cuenta); el único
+    // error con mensaje propio es el ban, que sí debe explicarse.
+    if (err && err.status === 403) toast(errMsg(err), true);
+    else toast("Número o contraseña incorrectos. También puedes entrar con WhatsApp.", true);
+    btn.disabled = false;
+  }
+}
+
+async function solicitar(ev) {
+  if (ev) ev.preventDefault();
+  telefono = document.getElementById("phone").value.replace(/\D/g, "");
+  if (!/^[0-9]{10}$/.test(telefono)) { toast("Número a 10 dígitos.", true); return; }
+  if (!document.getElementById("zona-pass").hidden) { entrarConPass(); return; }
+  const btn = document.getElementById("btn1");
+  btn.disabled = true;
+  pararSondeo();
+  try {
+    const r = await pb.send("/api/x/otp/solicitar", { method: "POST", body: { phone: telefono } });
+    document.getElementById("paso1").hidden = true;
+
+    if (r.modo === "invertido") {
+      codigo = r.code;
+      otpId = r.otp_id;
+      confirmado = false;
+      document.getElementById("paso-wa").hidden = false;
+      document.getElementById("link-wa").href = r.wa_link;
+      document.getElementById("wa-numero").textContent = r.numero_soporte;
+      document.getElementById("wa-texto").textContent = r.texto_mensaje;
+      // Los campos de registro quedan ocultos hasta saber si hacen falta
+      // (cuenta nueva); un "Empezar de nuevo" también los re-esconde.
+      document.getElementById("paso-wa-form").hidden = true;
+      document.getElementById("espera").hidden = false;
+      document.getElementById("espera").innerHTML =
+        `<span class="punto"></span><span class="punto"></span><span class="punto"></span>
+         <span class="muted" id="espera-txt">Esperando tu mensaje…</span>`;
+      arrancarSondeo();
+      return;
+    }
+
+    document.getElementById("paso2").hidden = false;
+    const aviso = document.getElementById("aviso-codigo");
+    if (r.dev_code) {
+      aviso.innerHTML = `Modo desarrollo — tu código es: <b>${r.dev_code}</b>`;
+    } else {
+      aviso.textContent = `Enviamos un código al WhatsApp ${telefono}.`;
+    }
+    document.getElementById("code").focus();
+  } catch (err) {
+    toast(errMsg(err), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// El webhook marca el código en cuanto llega el mensaje; aquí solo se pregunta
+// si ya pasó. Cada 3 s durante los 10 minutos que vive el código.
+function arrancarSondeo() {
+  pararSondeo();
+  let intentos = 0;
+  sondeo = setInterval(async () => {
+    if (++intentos > 200) { pararSondeo(); return; }
+    let r;
+    try {
+      r = await pb.send("/api/x/otp/estado", { method: "GET", query: { id: otpId } });
+    } catch (_) {
+      return; // un corte de red no debe tumbar el sondeo
+    }
+    if (r.expirado) {
+      pararSondeo();
+      const t = document.getElementById("espera-txt");
+      t.textContent = "El código venció. Empieza de nuevo.";
+      document.querySelectorAll(".punto").forEach((p) => p.remove());
+      return;
+    }
+    if (!r.confirmado) return;
+
+    pararSondeo();
+    confirmado = true;
+    const t = document.getElementById("espera-txt");
+    t.classList.add("listo");
+    document.querySelectorAll(".punto").forEach((p) => p.remove());
+
+    // El servidor solo revela si el número tiene cuenta DESPUÉS de confirmar
+    // (quien llega aquí ya demostró que ese WhatsApp es suyo).
+    if (r.registrado && !r.falta_aceptar) {
+      // Cuenta conocida: nada que preguntar. El acepta va en true por la API,
+      // pero el servidor lo ignora — la aceptación ya consta de su registro.
+      t.textContent = "✓ Cuenta reconocida, entrando…";
+      entrarInvertido();
+      return;
+    }
+    // Primera vez (o cuenta de antes del checkbox): recién ahora se pide lo
+    // que falta — y a las viejas solo la casilla, su alias ya existe.
+    t.textContent = "✓ Mensaje recibido — un último paso:";
+    document.getElementById("campo-alias").hidden = !!r.registrado;
+    document.getElementById("btn-wa-entrar").textContent = r.registrado ? "Aceptar y entrar" : "Crear mi cuenta";
+    document.getElementById("paso-wa-form").hidden = false;
+    if (!r.registrado) document.getElementById("alias").focus();
+  }, 3000);
+}
+
+async function entrar(code, alias, acepta, btn) {
+  if (!acepta) { toast("Marca la casilla de aceptación para continuar.", true); return; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await pb.send("/api/x/otp/verificar", {
+      method: "POST",
+      body: { phone: telefono, code: code, alias: alias, acepta: acepta },
+    });
+    pb.authStore.save(r.token, r.record);
+    toast(`¡Bienvenido, ${r.record.alias}! 🐇`);
+    const next = new URLSearchParams(location.search).get("next");
+    setTimeout(() => { location.href = next || "/"; }, 600);
+  } catch (err) {
+    toast(errMsg(err), true);
+    if (btn) btn.disabled = false;
+  }
+}
+
+function entrarInvertido(ev) {
+  if (ev) ev.preventDefault();
+  if (!confirmado) { toast("Primero mándanos el mensaje por WhatsApp.", true); return; }
+  // Con el formulario oculto es una cuenta que ya existe y ya aceptó: no hay
+  // casilla que exigirle. El acepta=true viaja por la forma de la API, pero
+  // el servidor lo ignora para cuentas con constancia — no es re-consentir.
+  const conForm = !document.getElementById("paso-wa-form").hidden;
+  entrar(
+    codigo,
+    conForm ? document.getElementById("alias").value.trim() : "",
+    conForm ? document.getElementById("acepta").checked : true,
+    conForm ? document.getElementById("btn-wa-entrar") : null,
+  );
+}
+
+function verificar(ev) {
+  ev.preventDefault();
+  entrar(
+    document.getElementById("code").value.replace(/\D/g, ""),
+    document.getElementById("alias2").value.trim(),
+    document.getElementById("acepta2").checked,
+    document.getElementById("btn2"),
+  );
+}
+
+iniciar("login", async () => {
+  if (logueado()) { location.href = "/cuenta.html"; return; }
+  document.getElementById("paso1").onsubmit = solicitar;
+  document.getElementById("paso2").onsubmit = verificar;
+  document.getElementById("paso-wa-form").onsubmit = entrarInvertido;
+  document.getElementById("reenviar").onclick = (e) => { e.preventDefault(); solicitar(); };
+  document.getElementById("toggle-pass").onclick = (e) => {
+    e.preventDefault();
+    const zona = document.getElementById("zona-pass");
+    zona.hidden = !zona.hidden;
+    document.getElementById("btn1").textContent = zona.hidden ? "Continuar" : "Entrar";
+    e.target.textContent = zona.hidden ? "Tengo contraseña" : "Mejor entro con WhatsApp";
+    if (!zona.hidden) document.getElementById("pass").focus();
+  };
+  document.getElementById("otro-wa").onclick = (e) => {
+    e.preventDefault();
+    pararSondeo();
+    document.getElementById("paso-wa").hidden = true;
+    document.getElementById("paso1").hidden = false;
+  };
+  document.getElementById("copiar").onclick = async (e) => {
+    e.preventDefault();
+    const txt = document.getElementById("wa-texto").textContent;
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast("Mensaje copiado ✓");
+    } catch (_) {
+      // Sin permiso de portapapeles (o http): al menos queda seleccionado
+      const sel = window.getSelection();
+      const rango = document.createRange();
+      rango.selectNodeContents(document.getElementById("wa-texto"));
+      sel.removeAllRanges();
+      sel.addRange(rango);
+      toast("Cópialo con una pulsación larga.");
+    }
+  };
+  // El de contacto es el que contesta una persona; el de la Cloud API es un
+  // bot y quien escriba ahí con un problema de acceso se queda esperando.
+  const telSop = INFO.contacto_phone || INFO.soporte_phone;
+  if (telSop) {
+    document.getElementById("sop").innerHTML = `: <a href="${waMe(telSop)}">${esc(telSop)}</a>`;
+  }
+});
+</script>
+</body>
+</html>

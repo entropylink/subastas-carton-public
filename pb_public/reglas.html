@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Reglas — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+  <style>
+    ol.reglas { padding-left: 1.2em; }
+    ol.reglas li { margin: .8em 0; }
+  </style>
+</head>
+<body>
+<main class="container">
+  <div class="card" style="margin-top:16px">
+    <h1>REGLAS — SUBASTAS LOCALES DE CARTÓN</h1>
+    <ol class="reglas">
+      <li><b>Registro.</b> Para pujar o subastar necesitas cuenta con número de WhatsApp verificado. Por ahí recibirás avisos, plazos y tu código de recolección. <b>Debes ser mayor de edad</b>; menores de edad solo pueden participar con el consentimiento y bajo la responsabilidad de su padre, madre o tutor (gestión por el WhatsApp de soporte).</li>
+      <li><b>Subastar.</b> Cualquier miembro puede enviar su cartón desde la app con fotos e información completa (fecha y hora de término, monto de inicio, puja mínima y estado — el formato lo arma la app). Un moderador la aprueba antes de publicarse. Puede haber varias subastas activas a la vez.</li>
+      <li><b>Tu puja es un compromiso de compra.</b> Pujas en pesos enteros, sin centavos. <b>Cada subasta fija su propio incremento</b> (de $5 en $5, de $10 en $10, o el que ponga el vendedor) y las pujas válidas son el monto de inicio más múltiplos de ese incremento — la app siempre te muestra las cantidades válidas. Las pujas no se borran.</li>
+      <li><b>Anti-snipe (3 minutos).</b> Si alguien puja en los últimos 3 minutos, el cierre se mueve a 3 minutos a partir de ese momento, cuantas veces haga falta hasta un máximo de 30 minutos de extensión total; alcanzado el tope, el cierre es definitivo.</li>
+      <li><b>La hora oficial es la del servidor.</b> El contador es informativo; una puja que llegue después del cierre no cuenta.</li>
+      <li><b>Entregas y efectivo: en el Red Rabbit.</b> Todas las entregas se hacen ahí, y ahí también se puede pagar en efectivo dentro del horario publicado.</li>
+      <li><b>El dinero queda en garantía.</b> Todos los pagos entran a la cuenta única de la organización y se liberan al vendedor cuando el cartón se entrega al comprador.</li>
+      <li><b>Comisión.</b> La organización cobra un cargo de moderación y entregas del <b>8&nbsp;% del costo final</b>, descontado del pago al vendedor.</li>
+      <li><b>Plazo de pago.</b> El vendedor debe llevar el cartón al Red Rabbit dentro de los <b>7 días</b> siguientes al cierre (si no, la venta se cancela sin strike para el comprador y el vendedor recibe un strike de vendedor). El reloj del comprador inicia cuando el cartón llega: <b>7 días naturales</b> para pagar (SPEI a la cuenta indicada, monto exacto, o efectivo en el Red Rabbit). Si avisa <b>antes</b> de vencer que viene retrasado, se le otorga una prórroga de 7 días — <b>máximo 14 días</b> desde que el cartón llegó.</li>
+      <li><b>Código de recolección.</b> Al confirmarse tu pago recibes un código único por WhatsApp. <b>Sin código no hay entrega.</b></li>
+      <li><b>Impago.</b> Sin pago ni aviso dentro del plazo: <b>suspensión de 1 mes y 1 strike</b>. A los <b>3 strikes: ban</b> definitivo (aplica al número de teléfono). Las pujas fantasma (cuentas falsas, pujar sin intención de pagar, inflar precios en acuerdo) causan ban inmediato.</li>
+      <li><b>Si el ganador no paga, el vendedor y la moderación acuerdan la salida.</b> Hay dos: (a) la <b>garantía</b>: el 92&nbsp;% de lo que sea menor entre el remate final y el 65&nbsp;% del valor de referencia del cartón (fijado por la moderación al aprobar la subasta). La cubre <b>voluntariamente</b> quien decida quedarse el cartón —la tienda, la moderación o cualquier miembro que se anime—; <b>nadie está obligado</b> a comprarlo. Quien la cubre recibe el cartón y puede quedárselo o re-subastarlo. (b) Si el vendedor lo prefiere, o si nadie se anima a cubrir la garantía, se cancela la transacción y queda libre de volver a subastarlo, sin strike para él. El impago del comprador se sanciona igual en ambos casos (regla 11).</li>
+      <li><b>Si el ganador cancela dentro de las 24 horas siguientes al cierre</b> (la regla del "mismo día"), el lote se ofrece al segundo lugar al precio de su última puja (24&nbsp;h para aceptar desde el link que le llega). Pasada esa ventana, cancelar cuenta como impago.</li>
+      <li><b>Recolección e inspección.</b> Al recoger puedes inspeccionar tu cartón; procede reclamo solo si la condición difiere de las fotos y descripción publicadas (en ese caso: reembolso completo y el cartón regresa al vendedor). Cualquier controversia la resuelve la moderación (<b>Link</b>) por el WhatsApp oficial de la app.</li>
+      <li><b>Transparencia.</b> El historial de pujas es público (con alias). Nadie puja en sus propias subastas — moderadores incluidos.</li>
+      <li><b>Aceptación.</b> Participar implica aceptar estas reglas y el aviso de privacidad. Los <b>cambios de reglas</b> se anuncian por el Canal y nunca aplican a subastas ya iniciadas. Las <b>pausas</b> (vacaciones/ausencias de la moderación) también se anuncian y extienden automáticamente los plazos de todas las órdenes activas — nadie recibe strike por un plazo que corrió con la operación pausada.</li>
+    </ol>
+    <p id="horario" class="muted"></p>
+  </div>
+
+  <div class="card" id="privacidad">
+    <h2>Aviso de privacidad</h2>
+    <p><b>Responsable:</b> Entropy (<b>Link</b>), moderación de Subastas Locales de Cartón. Contacto
+    para cualquier asunto de datos personales: el WhatsApp oficial de soporte publicado en esta app.</p>
+    <p><b>Qué guardamos:</b> tu número de WhatsApp, tu alias público, tu CLABE si vendes (para transferirte tus
+    pagos) y el historial de tus operaciones (pujas, órdenes, pagos y entregas). El registro requiere ser mayor de
+    edad; los datos de menores solo se tratan con consentimiento de su padre, madre o tutor, vía soporte.</p>
+    <p><b>Para qué:</b> verificar tu cuenta, avisarte de tus operaciones por WhatsApp, llevar el registro de
+    compras/ventas y resolver controversias. No se usan para publicidad ni se venden.</p>
+    <p><b>Con quién se comparten:</b> con nadie para fines propios; para operar usamos proveedores que procesan
+    datos por cuenta de la plataforma: <b>Meta</b> (WhatsApp: tu número y los mensajes que te enviamos),
+    <b>Vultr</b> (servidor en Ciudad de México, donde vive la base de datos) y <b>Backblaze</b> (respaldos
+    nocturnos, cifrados). Ninguno recibe permiso de usarlos para otra cosa.</p>
+    <p><b>Cuánto se conserva:</b> los mensajes operativos ya resueltos y las conversaciones de soporte atendidas
+    se eliminan automáticamente a los 90 días; las fotos de subastas que no llegaron a publicarse o cerraron sin
+    pujas, también. Las fotos y registros de ventas entregadas se conservan como evidencia de la condición
+    pactada (regla 14).</p>
+    <p><b>Tus derechos:</b> puedes pedir por soporte el acceso, la corrección o la eliminación de tus datos.
+    Al eliminar, tu cuenta se anonimiza: se borran alias, CLABE, teléfono y mensajes; se conserva únicamente el
+    registro mínimo de operaciones concluidas (montos y estados, sin tus datos) que exige la transparencia del
+    sistema, y —solo si la cuenta fue suspendida definitivamente— el número permanece en la lista de exclusión
+    de la regla 11.</p>
+  </div>
+</main>
+<script>
+iniciar("reglas", async () => {
+  // El de soporte es el de la Cloud API: manda avisos, pero del otro lado no
+  // hay nadie leyendo. Al que se le escribe es al de contacto.
+  const tel = INFO.contacto_phone || INFO.soporte_phone;
+  if (INFO.horario_red_rabbit || tel) {
+    document.getElementById("horario").innerHTML =
+      (INFO.horario_red_rabbit ? `🕐 Horario del Red Rabbit: <b>${esc(INFO.horario_red_rabbit)}</b>` : "") +
+      (tel ? ` · Soporte: <a href="${waMe(tel)}">WhatsApp (${esc(tel)})</a>` : "");
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Segunda oportunidad — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+</head>
+<body>
+<main class="container" style="max-width:520px">
+  <div id="cuerpo"><div class="empty">Cargando…</div></div>
+</main>
+
+<script>
+let token = null;
+let OF = null;
+
+function pintar() {
+  const fotos = OF.fotos || [];
+  const foto = fotos.length
+    ? `<div class="gal-main" style="max-width:280px;margin:0 auto"><img src="/api/files/auctions/${OF.auction_id}/${fotos[0]}?thumb=1000x0"></div>`
+    : "";
+  document.getElementById("cuerpo").innerHTML = `
+  <div class="card" style="margin-top:24px">
+    <h1>El lote te corresponde 🎉</h1>
+    <p class="muted">El primer lugar de la subasta canceló el mismo día del cierre; por regla 13 el lote
+    se te ofrece <b>al precio de tu propia última puja</b>.</p>
+    ${foto}
+    <div class="center" style="margin:14px 0">
+      <span class="num-chip">${numFmt(OF.numero)} · ${esc(OF.estado_carta)}</span>
+      <h2 style="margin:.2em 0">${esc(OF.titulo)}</h2>
+      <div style="font-size:2rem;font-weight:800;color:var(--accent)">${mxn(OF.monto)}</div>
+      <p class="muted">Esta oferta vence: <b>${fechaLarga(OF.expira)}</b><br>
+      <span class="countdown" id="cd"></span></p>
+      ${OF.carton_en_tienda
+        ? `<p class="badge info">El cartón ya está en el Red Rabbit: al aceptar inicia tu plazo de pago de 7 días</p>`
+        : `<p class="muted" style="font-size:.88rem">Al aceptar, el vendedor lleva el cartón al Red Rabbit y ahí inicia tu plazo de pago (flujo normal, regla 9).</p>`}
+    </div>
+    <div class="btnrow">
+      <button class="btn block" id="btn-acepto">✅ Acepto</button>
+      <button class="btn sec block" id="btn-rechazo">No me interesa</button>
+    </div>
+  </div>`;
+
+  montarCountdown(document.getElementById("cd"), OF.expira);
+  document.getElementById("btn-acepto").onclick = aceptar;
+  document.getElementById("btn-rechazo").onclick = rechazar;
+}
+
+async function aceptar() {
+  if (!logueado()) { irLogin(); return; }
+  if (!confirm(`Aceptas comprar por ${mxn(OF.monto)}. Tu puja es un compromiso de compra (regla 3). ¿Confirmar?`)) return;
+  try {
+    const r = await pb.send(`/api/x/oferta/${token}/aceptar`, { method: "POST" });
+    toast("¡Hecho! La orden es tuya — sigue el flujo en tu cuenta ✓");
+    setTimeout(() => location.href = "/cuenta.html", 900);
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function rechazar() {
+  if (!logueado()) { irLogin(); return; }
+  if (!confirm("¿Seguro que no lo quieres? El vendedor podrá re-listar el cartón.")) return;
+  try {
+    await pb.send(`/api/x/oferta/${token}/rechazar`, { method: "POST" });
+    toast("Registrado. ¡Gracias por avisar!");
+    setTimeout(() => location.href = "/", 900);
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+iniciar("oferta", async () => {
+  token = new URLSearchParams(location.search).get("t");
+  if (!token) { location.href = "/"; return; }
+  try {
+    OF = await pb.send(`/api/x/oferta/${token}`, {});
+    pintar();
+  } catch (err) {
+    document.getElementById("cuerpo").innerHTML =
+      `<div class="empty" style="margin-top:40px"><div class="big">⌛</div>
+      Esta oferta ya no está vigente (expiró, fue tomada o la orden cambió).<br>
+      <a href="/">Ver subastas activas</a></div>`;
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Subastas Locales de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+</head>
+<body>
+<main class="container wide">
+  <div class="row spread" style="margin-top:16px">
+    <h1 class="mb0">Subastas activas</h1>
+    <span class="row" style="gap:6px">
+      <a class="btn sm" id="link-asesor" href="/asesor.html" hidden>🧠 Asesor</a>
+      <a class="btn sm sec" href="/stats.html">📊 Estadísticas</a>
+      <a class="btn sm sec" href="/reglas.html">📜 Reglas</a>
+    </span>
+  </div>
+  <div class="tabs" id="tabs-zonas" hidden></div>
+  <p class="hint" id="zona-info" hidden></p>
+
+  <!-- Filtro de las activas: se resuelve en memoria (ya están todas cargadas),
+       así que responde al teclear sin pegarle al servidor. -->
+  <div class="filtros">
+    <input type="search" id="f-act-q" placeholder="🔎 Carta o #número" autocomplete="off">
+    <select id="f-act-cond"><option value="">Cualquier condición</option></select>
+    <select id="f-act-vend"><option value="">Cualquier vendedor</option></select>
+    <select id="f-act-cierra">
+      <option value="">Cierre: cuando sea</option>
+      <option value="1">Cierra hoy</option>
+      <option value="3">En 3 días o menos</option>
+      <option value="7">En una semana o menos</option>
+    </select>
+    <input type="text" id="f-act-min" placeholder="$ desde" inputmode="decimal" autocomplete="off">
+    <input type="text" id="f-act-max" placeholder="$ hasta" inputmode="decimal" autocomplete="off">
+    <select id="f-act-orden">
+      <option value="cierre">Ordenar: por cierre</option>
+      <option value="barato">Más baratas</option>
+      <option value="caro">Más caras</option>
+      <option value="renida">Más reñidas</option>
+    </select>
+    <button class="btn sm sec" id="f-act-limpiar" hidden>✕ Limpiar</button>
+  </div>
+  <p class="hint" id="f-act-cuenta" hidden></p>
+
+  <div id="activas" class="grid"></div>
+  <div id="vacio" class="empty" hidden>
+    <div class="big">🃏</div>
+    <p>No hay subastas activas ahora mismo.<br>¿Tienes cartón? <a href="/vender.html">Súbelo a subasta</a>.</p>
+  </div>
+
+  <div class="row spread" style="margin-top:26px;align-items:baseline;flex-wrap:wrap">
+    <h2 class="mb0">Historial</h2>
+    <span class="muted" id="contador-subastas" style="font-size:.9rem"></span>
+  </div>
+  <div class="tabs" style="margin-top:8px">
+    <button id="tab-recientes" class="active">Cerradas recientes</button>
+    <button id="tab-historial">Historial completo</button>
+  </div>
+
+  <!-- Filtro del historial: este SÍ va al servidor, porque el historial se
+       pagina y puede crecer sin límite. Solo se muestra en la vista completa. -->
+  <div class="filtros" id="filtros-hist" hidden>
+    <input type="search" id="f-h-q" placeholder="🔎 Carta o #número" autocomplete="off">
+    <select id="f-h-cond"><option value="">Cualquier condición</option></select>
+    <select id="f-h-vend"><option value="">Cualquier vendedor</option></select>
+    <label class="fecha-lbl">desde <input type="date" id="f-h-desde"></label>
+    <label class="fecha-lbl">hasta <input type="date" id="f-h-hasta"></label>
+    <input type="text" id="f-h-min" placeholder="$ desde" inputmode="decimal" autocomplete="off">
+    <input type="text" id="f-h-max" placeholder="$ hasta" inputmode="decimal" autocomplete="off">
+    <select id="f-h-orden">
+      <option value="-closed_at">Ordenar: recientes primero</option>
+      <option value="closed_at">Las más antiguas</option>
+      <option value="-precio_actual">Remate más alto</option>
+      <option value="precio_actual">Remate más bajo</option>
+    </select>
+    <button class="btn sm sec" id="f-h-limpiar" hidden>✕ Limpiar</button>
+  </div>
+  <p class="hint" id="f-h-cuenta" hidden></p>
+
+  <div id="cerradas" class="grid"></div>
+  <div class="row" style="justify-content:center;margin:12px 0">
+    <button class="btn sm sec" id="hist-mas" hidden>Ver más</button>
+  </div>
+</main>
+
+<script>
+function cardSubasta(a, cerrada) {
+  const foto = (a.fotos && a.fotos[0]) ? `<img src="${fotoURL(a, a.fotos[0], "300x300")}" alt="" loading="lazy">` : `<div class="noimg">🃏</div>`;
+  const precio = a.num_pujas > 0 ? a.precio_actual : a.monto_inicio;
+  const precioTxt = a.num_pujas > 0 ? mxn(precio) : `Inicia en ${mxn(precio)}`;
+  // Nudges reales (solo datos verdaderos): reñida por nº de pujas, cierra
+  // pronto por tiempo restante.
+  let flags = "";
+  if (!cerrada) {
+    const rest = parseDT(a.ends_at).getTime() - ahoraServidor();
+    if (rest > 0 && rest < 60 * 60 * 1000) flags += `<span class="badge urge pulse">⏰ Cierra pronto</span> `;
+    else if (rest > 0 && rest < 12 * 3600 * 1000) flags += `<span class="badge urge">Cierra hoy</span> `;
+    if (a.num_pujas >= 5) flags += `<span class="badge hot">🔥 Reñida</span>`;
+  }
+  return `
+  <a class="acard" href="/subasta.html?id=${a.id}" data-id="${a.id}">
+    <div class="ph">${foto}${flags ? `<div style="position:absolute;top:6px;left:6px;display:flex;gap:4px;flex-wrap:wrap">${flags}</div>` : ""}</div>
+    <div class="body">
+      <span class="num-chip">${numFmt(a.numero)} · ${esc(a.estado_carta)}${ZONAS.length > 1 && nombreZona(a.zona) ? ` · 📍 ${esc(nombreZona(a.zona))}` : ""}</span>
+      <span class="t">${esc(a.titulo)}</span>
+      <span class="price">${precioTxt}</span>
+      <small>${a.num_pujas} puja${a.num_pujas === 1 ? "" : "s"}</small>
+      ${esRoot() && a.valor_referencia > 0 ? `<small style="display:block;color:${Math.round(precio / a.valor_referencia * 100) >= 85 ? "#2f9e44" : Math.round(precio / a.valor_referencia * 100) >= 55 ? "#e8a13c" : "var(--accent)"}">💎 va al <b>${Math.round(precio / a.valor_referencia * 100)}%</b> de ref (${mxn(a.valor_referencia)})</small>` : ""}
+      <span class="cd">${cerrada ? `<span class="badge">Cerró ${fecha(a.ends_at)}</span>` : `<span class="countdown" data-cd="${a.id}"></span>`}</span>
+    </div>
+  </a>`;
+}
+
+let activas = [];
+let ZONAS = [];
+let zonaVista = localStorage.getItem("zona_vista") || "";  // "" = todas
+
+function nombreZona(id) {
+  const z = ZONAS.find((x) => x.id === id);
+  return z ? z.nombre : "";
+}
+
+function pintarTabsZonas() {
+  const cont = document.getElementById("tabs-zonas");
+  const info = document.getElementById("zona-info");
+  // Con una sola tienda esto no aporta nada: no se pinta.
+  if (ZONAS.length < 2) { cont.hidden = true; info.hidden = true; return; }
+  cont.hidden = false;
+  cont.innerHTML =
+    `<button data-zona="" class="${zonaVista === "" ? "active" : ""}">Todas</button>` +
+    ZONAS.map((z) => `<button data-zona="${z.id}" class="${zonaVista === z.id ? "active" : ""}">${esc(z.nombre)}</button>`).join("");
+  cont.querySelectorAll("button").forEach((b) => b.onclick = () => {
+    zonaVista = b.dataset.zona;
+    localStorage.setItem("zona_vista", zonaVista);
+    pintarTabsZonas();
+    pintar();
+  });
+  const z = ZONAS.find((x) => x.id === zonaVista);
+  info.hidden = !z;
+  if (z) {
+    info.innerHTML = `📍 Se entrega y se paga en <b>${esc(z.tienda)}</b>` +
+      (z.horario ? ` · ${esc(z.horario)}` : "") +
+      ` — <a href="/reglas.html?zona=${z.id}">sus reglas</a>`;
+  }
+}
+
+// Dos vistas sobre el mismo grid: "recientes" (6, como siempre) e "historial
+// completo" paginado — para enseñar TODO lo que se ha subastado sin cargarlo
+// de golpe. La regla pública de auctions ya deja listar las cerradas.
+let histPagina = 0;
+
+async function pintarCerradas() {
+  const cerradas = await pb.collection("auctions").getList(1, 6, { filter: "status = 'cerrada'", sort: "-closed_at" });
+  document.getElementById("cerradas").innerHTML =
+    cerradas.items.map((a) => cardSubasta(a, true)).join("") ||
+    `<p class="muted">Aún no hay historial.</p>`;
+}
+
+// El filtro del historial se arma para el SERVIDOR (el historial se pagina y
+// crece sin techo). El texto del usuario NUNCA se concatena: va por pb.filter
+// con {:param}, que lo escapa. Concatenar rompía de verdad — una carta con
+// apóstrofo ("Fyndhorn Elves' Grove") devolvía un 400 seco, comprobado contra
+// el binario.
+function filtroHistorial() {
+  const partes = ["status = 'cerrada'"];
+  const params = {};
+  const q = val("f-h-q"), cond = val("f-h-cond"), vend = val("f-h-vend");
+  const desde = val("f-h-desde"), hasta = val("f-h-hasta");
+  const min = numFiltro(val("f-h-min")), max = numFiltro(val("f-h-max"));
+
+  // Con una sola letra no se busca: `titulo ~` es un scan (SQLite no usa
+  // índice para LIKE '%x%'), y una "a" recorrería el archivo entero para
+  // devolver casi todo. Un número sí vale desde el primer dígito.
+  const num = parseInt(q.replace(/^#/, ""), 10);
+  if (q && (q.length >= 2 || Number.isFinite(num))) {
+    partes.push(Number.isFinite(num)
+      ? "(titulo ~ {:q} || notas ~ {:q} || numero = {:n})"
+      : "(titulo ~ {:q} || notas ~ {:q})");
+    params.q = q.replace(/^#/, "");
+    if (Number.isFinite(num)) params.n = num;
+  }
+  if (cond) { partes.push("estado_carta = {:cond}"); params.cond = cond; }
+  if (vend) { partes.push("vendedor = {:vend}"); params.vend = vend; }
+  // Las fechas se mandan con ESPACIO y no con "T": PocketBase las guarda así y
+  // los filtros comparan como texto (trampa documentada en HANDOFF §5). El
+  // corte va a la medianoche de CUERNAVACA y no a la de UTC (desdeDiaMX /
+  // hastaDiaMX en app.js): las subastas cierran de noche, así que con el corte
+  // en UTC una cerrada a las 20:00 del 17 caía en el 18 — justo al revés de la
+  // fecha que la propia tarjeta imprime.
+  if (desde) { partes.push("closed_at >= {:desde}"); params.desde = desdeDiaMX(desde); }
+  if (hasta) { partes.push("closed_at <= {:hasta}"); params.hasta = hastaDiaMX(hasta); }
+  if (Number.isFinite(min)) { partes.push("precio_actual >= {:min}"); params.min = min; }
+  if (Number.isFinite(max)) { partes.push("precio_actual <= {:max}"); params.max = max; }
+  if (zonaVista) { partes.push("zona = {:zona}"); params.zona = zonaVista; }
+
+  return pb.filter(partes.join(" && "), params);
+}
+
+function hayFiltroHist() {
+  return !!(val("f-h-q") || val("f-h-cond") || val("f-h-vend") || val("f-h-desde") ||
+    val("f-h-hasta") || val("f-h-min") || val("f-h-max"));
+}
+
+async function cargarHistorial(desdeCero) {
+  if (desdeCero) {
+    histPagina = 0;
+    document.getElementById("cerradas").innerHTML = "";
+    // Se esconde ANTES de pedir: si se queda visible mientras llega la
+    // respuesta nueva, un clic impaciente pagina sobre el filtro anterior.
+    document.getElementById("hist-mas").hidden = true;
+  }
+  histPagina++;
+  const cuenta = document.getElementById("f-h-cuenta");
+  try {
+    const pag = await pb.collection("auctions").getList(histPagina, 24, {
+      filter: filtroHistorial(), sort: val("f-h-orden") || "-closed_at",
+    });
+    document.getElementById("cerradas").insertAdjacentHTML("beforeend",
+      pag.items.map((a) => cardSubasta(a, true)).join("") ||
+      (histPagina === 1
+        ? `<p class="muted">${hayFiltroHist()
+          ? "Ninguna subasta cerrada casa con eso."
+          : "Aún no hay historial."}</p>`
+        : ""));
+    document.getElementById("hist-mas").hidden = histPagina * 24 >= pag.totalItems;
+    cuenta.hidden = !hayFiltroHist();
+    cuenta.textContent = `${pag.totalItems} subasta${pag.totalItems === 1 ? "" : "s"} encontrada${pag.totalItems === 1 ? "" : "s"}`;
+    document.getElementById("f-h-limpiar").hidden = !hayFiltroHist();
+  } catch (err) {
+    document.getElementById("cerradas").innerHTML = `<p class="muted">No se pudo buscar. Intenta de nuevo.</p>`;
+    document.getElementById("hist-mas").hidden = true;
+  }
+}
+
+// Llena los desplegables y engancha los controles. Las condiciones salen de
+// las subastas que hay de verdad: ofrecer "Sealed" cuando nadie ha subastado
+// un sellado es prometer un filtro vacío.
+async function montarFiltros() {
+  const CONDS = ["NM", "LP", "MP", "HP", "DMG", "Played", "Sealed", "Otro"];
+  const usadas = new Set(activas.map((a) => a.estado_carta));
+  const opts = (lista) => lista.map((c) => `<option value="${c}">${c}</option>`).join("");
+  document.getElementById("f-act-cond").insertAdjacentHTML("beforeend",
+    opts(CONDS.filter((c) => usadas.has(c))));
+  document.getElementById("f-h-cond").insertAdjacentHTML("beforeend", opts(CONDS));
+
+  // Los vendedores vienen de un endpoint propio: filtrar por `vendedor.alias`
+  // desde el cliente devuelve CERO sin sesión (la regla de users es del root)
+  // y encima sin error, así que el desplegable trae ya resueltos los ids.
+  try {
+    const r = await (await fetch("/api/x/vendedores")).json();
+    const ops = (r.vendedores || []).map((v) =>
+      `<option value="${v.id}">${esc(v.alias)} (${v.n})</option>`).join("");
+    document.getElementById("f-act-vend").insertAdjacentHTML("beforeend", ops);
+    document.getElementById("f-h-vend").insertAdjacentHTML("beforeend", ops);
+  } catch (_) { /* sin vendedores, el resto del filtro sigue sirviendo */ }
+
+  // Activas: repintado inmediato, todo está en memoria
+  ["f-act-q", "f-act-cond", "f-act-vend", "f-act-cierra", "f-act-min", "f-act-max", "f-act-orden"]
+    .forEach((id) => {
+      const el = document.getElementById(id);
+      el.addEventListener(el.tagName === "SELECT" ? "change" : "input", pintar);
+    });
+  document.getElementById("f-act-limpiar").onclick = limpiarFiltroActivas;
+
+  // Historial: cada tecla es una consulta, así que se espera a que dejen de
+  // escribir (300 ms). Sin esto, "Lightning" son nueve peticiones.
+  let t = null;
+  const buscar = () => { clearTimeout(t); t = setTimeout(() => cargarHistorial(true), 300); };
+  ["f-h-q", "f-h-min", "f-h-max"].forEach((id) =>
+    document.getElementById(id).addEventListener("input", buscar));
+  ["f-h-cond", "f-h-vend", "f-h-desde", "f-h-hasta", "f-h-orden"].forEach((id) =>
+    document.getElementById(id).addEventListener("change", () => cargarHistorial(true)));
+  document.getElementById("f-h-limpiar").onclick = limpiarFiltroHist;
+}
+
+function limpiarFiltroHist() {
+  ["f-h-q", "f-h-cond", "f-h-vend", "f-h-desde", "f-h-hasta", "f-h-min", "f-h-max"]
+    .forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
+  cargarHistorial(true);
+}
+
+function cambiarVistaHist(historial) {
+  document.getElementById("tab-recientes").classList.toggle("active", !historial);
+  document.getElementById("tab-historial").classList.toggle("active", historial);
+  document.getElementById("hist-mas").hidden = true;
+  // El filtro solo aparece en la vista completa: sobre las 6 recientes no
+  // tiene nada que hacer.
+  document.getElementById("filtros-hist").hidden = !historial;
+  document.getElementById("f-h-cuenta").hidden = true;
+  if (historial) cargarHistorial(true); else pintarCerradas();
+}
+
+// ---------- filtros ----------
+// El texto casa contra el título, el número de subasta y las notas. Un "12"
+// suelto prueba las dos vías (número y texto) a propósito: mejor un resultado
+// de más que obligar a nadie a aprender sintaxis. Es el mismo criterio del
+// buscador de órdenes del panel.
+function casaTexto(a, q) {
+  if (!q) return true;
+  const t = q.toLowerCase().replace(/^#/, "");
+  const num = parseInt(t, 10);
+  if (Number.isFinite(num) && a.numero === num) return true;
+  return (a.titulo || "").toLowerCase().includes(t) ||
+    (a.notas || "").toLowerCase().includes(t);
+}
+function precioDe(a) { return a.num_pujas > 0 ? a.precio_actual : a.monto_inicio; }
+
+function val(id) { const el = document.getElementById(id); return el ? el.value.trim() : ""; }
+
+function filtrarActivas(lista) {
+  const q = val("f-act-q"), cond = val("f-act-cond"), vend = val("f-act-vend");
+  const dias = parseInt(val("f-act-cierra"), 10);
+  const min = numFiltro(val("f-act-min")), max = numFiltro(val("f-act-max"));
+  const ahora = ahoraServidor();
+  return lista.filter((a) => {
+    if (!casaTexto(a, q)) return false;
+    if (cond && a.estado_carta !== cond) return false;
+    if (vend && a.vendedor !== vend) return false;
+    if (Number.isFinite(dias)) {
+      const rest = parseDT(a.ends_at).getTime() - ahora;
+      if (rest > dias * 24 * 3600 * 1000) return false;
+    }
+    const p = precioDe(a);
+    if (Number.isFinite(min) && p < min) return false;
+    if (Number.isFinite(max) && p > max) return false;
+    return true;
+  });
+}
+
+function ordenarActivas(lista) {
+  const modo = val("f-act-orden");
+  const copia = lista.slice();
+  if (modo === "barato") copia.sort((x, y) => precioDe(x) - precioDe(y));
+  else if (modo === "caro") copia.sort((x, y) => precioDe(y) - precioDe(x));
+  else if (modo === "renida") copia.sort((x, y) => (y.num_pujas || 0) - (x.num_pujas || 0));
+  else copia.sort((x, y) => parseDT(x.ends_at) - parseDT(y.ends_at));
+  return copia;
+}
+
+function hayFiltroActivas() {
+  return !!(val("f-act-q") || val("f-act-cond") || val("f-act-vend") ||
+    val("f-act-cierra") || val("f-act-min") || val("f-act-max"));
+}
+
+function pintar() {
+  const cont = document.getElementById("activas");
+  const porZona = zonaVista ? activas.filter((a) => a.zona === zonaVista) : activas;
+  const visibles = ordenarActivas(filtrarActivas(porZona));
+  cont.innerHTML = visibles.map((a) => cardSubasta(a, false)).join("");
+
+  // "No hay subastas activas" y "tu búsqueda no encontró nada" son dos cosas
+  // distintas: con el mensaje de siempre, filtrar de más parecía que la
+  // comunidad se había quedado sin cartón.
+  const filtrando = hayFiltroActivas();
+  const vacio = document.getElementById("vacio");
+  vacio.hidden = visibles.length > 0;
+  vacio.innerHTML = filtrando
+    ? `<div class="big">🔎</div><p>Ninguna subasta activa casa con eso.<br>
+       <button class="btn sm sec" onclick="limpiarFiltroActivas()">✕ Quitar filtros</button></p>`
+    : `<div class="big">🃏</div><p>No hay subastas activas ahora mismo.<br>¿Tienes cartón?
+       <a href="/vender.html">Súbelo a subasta</a>.</p>`;
+
+  const cuenta = document.getElementById("f-act-cuenta");
+  cuenta.hidden = !filtrando;
+  cuenta.textContent = `${visibles.length} de ${porZona.length} subastas activas`;
+  document.getElementById("f-act-limpiar").hidden = !filtrando;
+
+  for (const a of visibles) {
+    const el = cont.querySelector(`[data-cd="${a.id}"]`);
+    if (el) montarCountdown(el, a.ends_at);
+  }
+}
+
+function limpiarFiltroActivas() {
+  ["f-act-q", "f-act-cond", "f-act-vend", "f-act-cierra", "f-act-min", "f-act-max"]
+    .forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
+  pintar();
+}
+
+iniciar("index", async () => {
+  // El asesor es del dueño: a la vista para él, invisible para el resto
+  if (esRoot()) document.getElementById("link-asesor").hidden = false;
+
+  try {
+    ZONAS = (await (await fetch("/api/x/zonas")).json()).zonas || [];
+    if (zonaVista && !ZONAS.some((z) => z.id === zonaVista)) zonaVista = ""; // zona dada de baja
+  } catch (_) { ZONAS = []; }
+  pintarTabsZonas();
+
+  activas = await pb.collection("auctions").getFullList({ filter: "status = 'activa'", sort: "ends_at" });
+  pintar();
+
+  await pintarCerradas();
+  document.getElementById("tab-recientes").onclick = () => cambiarVistaHist(false);
+  document.getElementById("tab-historial").onclick = () => cambiarVistaHist(true);
+  document.getElementById("hist-mas").onclick = () => cargarHistorial(false);
+  await montarFiltros();
+
+  // El contador de la portada (promoción: "llevamos N subastas"). Si quien
+  // mira es el root, el servidor agrega lo vendido con éxito — nadie más
+  // recibe ese campo, así que aquí basta con preguntar si vino.
+  try {
+    const s = await pb.send("/api/x/stats", {});
+    document.getElementById("contador-subastas").innerHTML =
+      `🃏 <b>${s.total_subastas}</b> subastas realizadas` +
+      (s.ventas_total !== undefined
+        ? ` · <b style="color:var(--accent)">${mxn(s.ventas_total)}</b> en ${s.ventas_n} ventas <small>(solo tú lo ves)</small>`
+        : "");
+  } catch (_) { /* sin contador no se cae la portada */ }
+
+  // En vivo: pujas y cierres actualizan la lista
+  pb.collection("auctions").subscribe("*", (ev) => {
+    const a = ev.record;
+    const i = activas.findIndex((x) => x.id === a.id);
+    if (a.status === "activa") {
+      if (i >= 0) activas[i] = a; else activas.push(a);
+    } else if (i >= 0) {
+      activas.splice(i, 1);
+    }
+    pintar();
+  });
+});
+</script>
+</body>
+</html>

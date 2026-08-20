@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Asesor — Subastas de Cartón</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <style>
+    .fila-carta { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+    .fila-carta .nombre { flex: 1; min-width: 180px; }
+    .cambio-sube { color: #2f9e44; font-weight: 700; }
+    .cambio-baja { color: var(--accent); font-weight: 700; }
+    .spark { width: 120px; height: 30px; }
+    .sugerencia {
+      background: var(--card-2, rgba(127,127,127,.08)); border: 1px solid var(--line);
+      border-radius: 10px; padding: 10px 12px; margin: 6px 0 10px; font-size: .9rem; width: 100%;
+    }
+    .mini { font-size: .8rem; }
+    select.estado { padding: 4px 6px; border-radius: 8px; }
+    .fila-carta .set { display: block; font-size: .78rem; opacity: .75; }
+    .fila-carta a.verimg { text-decoration: none; border-bottom: 1px dotted currentColor; cursor: zoom-in; }
+    .res-cab { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; margin: 10px 0 2px; }
+    /* Visor de la carta: la imagen de la EDICIÓN exacta, sin salir del asesor */
+    .visor { position: fixed; inset: 0; background: rgba(0,0,0,.82); z-index: 90; display: flex;
+             align-items: center; justify-content: center; padding: 16px; }
+    .visor img { max-width: min(92vw, 420px); max-height: 74vh; border-radius: 16px; display: block; margin: 0 auto; }
+    .visor-pie { color: #fff; text-align: center; margin-top: 10px; font-size: .9rem; display: flex;
+                 gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; }
+    /* Tiers: de "pelea sola" a "va en lote" */
+    .tier { font-size: .7rem; font-weight: 800; padding: 2px 7px; border-radius: 999px;
+            letter-spacing: .04em; white-space: nowrap; }
+    .tier-s { background: #2f9e44; color: #fff; }
+    .tier-a { background: #e6f7eb; color: #1e6b2e; border: 1px solid #93d3a6; }
+    .tier-b { background: var(--info-soft, #e7f0fd); color: #1c64d9; border: 1px solid #a8c6f0; }
+    .tier-c { background: var(--warn-soft, #fdf3e1); color: #96610a; border: 1px solid #edcf9a; }
+    .tier-d { background: rgba(127,127,127,.14); color: var(--text-2); border: 1px solid var(--line); }
+    .razon { display: block; font-size: .75rem; opacity: .8; margin-top: 2px; }
+    .cab-buscar { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; }
+    .cab-buscar h2 { margin: 0; }
+  </style>
+</head>
+<body>
+<main class="container">
+  <div class="card" style="margin-top:16px">
+    <div class="row spread">
+      <h1>🧠 Asesor de subastas</h1>
+      <a class="btn sm sec" href="/mod.html">← Panel</a>
+    </div>
+    <p class="muted">Módulo privado del dueño: tu inventario, precios de mercado al día
+    (Scryfall · TCGplayer) y la <b>estrategia aplicada</b> — qué soltar, a cuánto y cuándo.</p>
+    <div id="candado"></div>
+  </div>
+
+  <div id="cuerpo" hidden>
+    <div class="card">
+      <div class="row spread" style="flex-wrap:wrap;gap:8px">
+        <span id="stats" class="muted"></span>
+        <span>
+          <button class="btn sm" id="btn-refrescar">🔄 Refrescar precios</button>
+          <button class="btn sm sec" id="btn-importar-toggle">➕ Importar cartas</button>
+        </span>
+      </div>
+      <div id="zona-importar" hidden style="margin-top:10px">
+        <label class="field"><span>Pega tu lista — acepta nombres sueltos, formato Moxfield/Arena
+          (<code>1 Sol Ring (C21) 263</code>) y JSON (<code>["Sol Ring", …]</code> o
+          <code>[{"name":"…","quantity":2}]</code>). Si la línea trae edición y número, la carta
+          queda fijada a <b>esa</b> impresión (y el <code>*F*</code> de Moxfield, a foil).</span>
+          <textarea id="lista-importar" rows="6" placeholder="1 Edgar Markov (VOC) 1&#10;2x Mobilization&#10;Teleportation Circle"></textarea>
+        </label>
+        <button class="btn sm" id="btn-importar">Importar</button>
+        <span class="hint" id="importar-status"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="cab-buscar" id="cab-buscar">
+        <h2>🔍 Buscar carta o edición</h2>
+        <button class="btn sm sec" id="btn-plegar" title="Abrir o cerrar el buscador">▾</button>
+      </div>
+      <div id="zona-buscar">
+        <p class="hint">Directo a Scryfall, sin salir de aquí. En inglés. Tres formas:
+          <b>nombre</b> (<code>sol ring</code>) te da todas sus ediciones con su precio de cada una ·
+          <b>nombre y edición</b> (<code>sol ring (C21)</code>) va derecho a esa ·
+          <b>solo la edición</b> (<code>C21</code> o <code>Commander 2021</code>) lista el set completo,
+          de mayor a menor precio. Pica el nombre para ver la carta.</p>
+        <div class="row">
+          <input type="text" id="buscar-q" placeholder="sol ring · sol ring (C21) · C21" style="flex:1;min-width:180px">
+          <button class="btn sm" id="btn-buscar">Buscar</button>
+        </div>
+        <div id="buscar-res"></div>
+      </div>
+    </div>
+
+    <div class="card" id="card-no-encontradas" hidden>
+      <h2>🤔 Scryfall no reconoció estos nombres</h2>
+      <p class="hint">Corrige el nombre (tal como aparece en la carta, en inglés) y guarda; el
+      siguiente refresco las toma.</p>
+      <div id="no-encontradas"></div>
+    </div>
+
+    <div class="card">
+      <div class="row spread">
+        <h2>Inventario</h2>
+        <select id="orden" class="estado">
+          <option value="conviene">🎯 Lo que conviene subastar hoy</option>
+          <option value="tier">Por tier (se vende sola primero)</option>
+          <option value="cambio">Mayor cambio 7d</option>
+          <option value="precio">Mayor precio</option>
+          <option value="nombre">Por nombre</option>
+        </select>
+      </div>
+      <div id="inventario"><p class="muted">Cargando…</p></div>
+    </div>
+
+    <div class="card">
+      <h2>📖 Las reglas rápidas</h2>
+      <p class="mini muted">Inicio al <b>40 %</b> del valor · incremento ~<b>5 %</b> · cierre el
+      <b>viernes de quincena 8:00–9:30 pm</b>, escalonado 20–30 min · máximo <b>3–5 activas</b> ·
+      staples de Standard vendidos <b>antes de nov 2026</b> (rotación 1/ene/2027) · lotes para
+      lo de &lt;$5. La investigación completa: <code>asesor/Estrategia-de-venta.md</code>.</p>
+      <p class="mini muted">Los <b>tiers</b> cruzan precio con demanda real (el puesto de la carta
+      en mazos de Commander, de Scryfall), porque una sola cosa miente: Cultivate es la #20 más
+      jugada del mundo y cuesta $6 — demanda enorme, subasta individual pésima.
+      <span class="tier tier-s">S</span> cara y muy jugada, la que jala gente ·
+      <span class="tier tier-a">A</span> vale individual ·
+      <span class="tier tier-b">B</span> se vende sin pelea ·
+      <span class="tier tier-c">C</span> quizá haya que repetirla ·
+      <span class="tier tier-d">D</span> va en lote.</p>
+    </div>
+  </div>
+</main>
+
+<div id="visor" class="visor" hidden></div>
+
+<script>
+let CARTAS = [];
+let TC = 18.5; // tipo de cambio; se lee de la config (root puede)
+
+function cambioPct(c) {
+  if (!c.precio_prev7 || !c.precio_usd) return 0;
+  return ((c.precio_usd - c.precio_prev7) / c.precio_prev7) * 100;
+}
+
+// El próximo "viernes de quincena": el viernes más cercano al día de pago
+// (15 o fin de mes) que aún no pasa. Ahí cierra lo importante (estrategia §4).
+function proximoViernesQuincena() {
+  const hoy = new Date();
+  const candidatos = [];
+  for (let m = 0; m < 3; m++) {
+    const base = new Date(hoy.getFullYear(), hoy.getMonth() + m, 1);
+    for (const dia of [15, new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate()]) {
+      const pago = new Date(base.getFullYear(), base.getMonth(), dia);
+      // viernes más cercano al día de pago (de -3 a +3 días)
+      let mejor = null;
+      for (let d = -3; d <= 3; d++) {
+        const f = new Date(pago); f.setDate(pago.getDate() + d);
+        if (f.getDay() === 5 && (!mejor || Math.abs(d) < Math.abs((mejor - pago) / 86400000))) mejor = f;
+      }
+      if (mejor && mejor > hoy) candidatos.push(mejor);
+    }
+  }
+  candidatos.sort((a, b) => a - b);
+  return candidatos[0];
+}
+
+// ─── Tier: qué tan sola se vende una carta ──────────────────────────────
+//
+// Dos ejes, porque uno solo miente. edhrec_rank dice cuánta gente la juega
+// (1 = Sol Ring); el precio dice si vale el viaje al Red Rabbit. Cultivate
+// es la #20 más jugada del mundo y cuesta $6 MXN: demanda enorme, subasta
+// individual pésima. Y una carta de $800 que nadie juega se queda con un
+// solo pujador. Lo que se subasta bien es la esquina donde coinciden.
+const TIERS = {
+  S: { nombre: "S · pelea sola", clase: "tier-s",
+       nota: "cara y muy jugada: es la que arrastra gente a la app" },
+  A: { nombre: "A · se vende", clase: "tier-a",
+       nota: "vale la pena individual" },
+  B: { nombre: "B · normalita", clase: "tier-b",
+       nota: "se vende, pero sin pelea; ponla cuando no compita con una S" },
+  C: { nombre: "C · repetidora", clase: "tier-c",
+       nota: "probablemente haya que subirla más de una vez" },
+  D: { nombre: "D · lote", clase: "tier-d",
+       nota: "sola no se mueve: júntala con otras en un lote temático" },
+};
+
+// Demanda: 32,500 cartas rankeadas, así que los cortes son percentiles
+function nivelDemanda(rank) {
+  if (!rank) return 0;                 // sin ranking: no se juega en Commander
+  if (rank <= 500) return 4;           // staple absoluto (top 1.5%)
+  if (rank <= 2000) return 3;          // muy jugada
+  if (rank <= 6000) return 2;          // se juega
+  if (rank <= 15000) return 1;         // nicho
+  return 0;
+}
+
+function tierDe(c) {
+  const mxnValor = (c.precio_usd || 0) * TC;
+  const dem = nivelDemanda(c.edhrec_rank);
+  // El precio manda para decidir si aguanta subasta individual…
+  let t;
+  if (mxnValor >= 500) t = dem >= 3 ? "S" : "A";
+  else if (mxnValor >= 200) t = dem >= 3 ? "A" : "B";
+  else if (mxnValor >= 80) t = dem >= 4 ? "A" : dem >= 2 ? "B" : "C";
+  else if (mxnValor >= 40) t = dem >= 4 ? "B" : "C";
+  else t = "D";                         // menos de $40: el viaje cuesta más
+  return { tier: t, demanda: dem, mxnValor, ...TIERS[t] };
+}
+
+// ─── Conveniencia: qué conviene subastar HOY ────────────────────────────
+//
+// El playbook no dice "vende todo": dice qué soltar en qué momento. Esto lo
+// vuelve un número, y sobre todo una razón — un orden que no explica por qué
+// no sirve para decidir.
+const SETS_QUE_ROTAN = ["WOE", "LCI", "MKM", "OTJ", "BLB", "DSK"]; // salen de Standard en ene–feb 2027
+
+function conveniencia(c) {
+  const t = tierDe(c);
+  if (c.estado === "vendida") return { score: -1, razones: ["ya vendida"], ...t };
+  if (!c.precio_usd) return { score: 0, razones: ["sin precio: refresca"], ...t };
+  const razones = [];
+
+  // El tier manda: dice si la carta aguanta una subasta individual. El
+  // momento solo reordena DENTRO de eso, multiplicando — si sumara, una
+  // carta de $6 con prisa de rotación acabaría arriba de un Mana Crypt de
+  // $769, que es justo el consejo que nadie quiere.
+  const base = { S: 100, A: 70, B: 45, C: 25, D: 10 }[t.tier];
+  let factor = 1;
+  if (t.tier === "S") razones.push("staple caro: la que jala gente");
+  if (t.tier === "D") razones.push("de lote, no individual");
+
+  // 1) El calendario: lo que cuesta dinero pide quincena; lo de lote no.
+  // El umbral es el mismo que el de la rotación (80): si fueran distintos,
+  // la banda intermedia cobraría bonos sin pagar castigos.
+  const dias = Math.round((proximoViernesQuincena() - new Date()) / 86400000);
+  if (t.mxnValor >= 80) {
+    if (dias <= 8) { factor *= 1.35; razones.push(`quincena en ${dias} día${dias === 1 ? "" : "s"}`); }
+    else { factor *= 0.75; razones.push(`la quincena queda a ${dias} días`); }
+  }
+
+  // 2) El mercado se movió: subiendo se aprovecha, cayendo se suelta antes
+  const pct = cambioPct(c);
+  if (pct >= 8) { factor *= 1.25; razones.push(`subió ${pct.toFixed(0)}% esta semana`); }
+  else if (pct <= -8) { factor *= 1.15; razones.push(`va cayendo ${Math.abs(pct).toFixed(0)}%: suéltala`); }
+
+  // 3) Reloj de rotación: lo legal en Standard tiende a valer menos después
+  // de enero. Solo cuenta si la carta vale lo suficiente para que importe:
+  // apurarse a vender un Shock de $5 no cambia nada.
+  const rota = c.legal_standard || SETS_QUE_ROTAN.includes(String(c.set_code || "").toUpperCase());
+  const meses = (new Date(2027, 0, 1) - new Date()) / (86400000 * 30.4);
+  // Pasada la fecha, ni la lista fija ni el calendario dicen ya nada: callar
+  // es mejor que gritar "rota en 1 meses" para siempre.
+  if (rota && t.mxnValor >= 80 && meses > 0) {
+    if (meses <= 6) {
+      const m = Math.max(1, Math.round(meses));
+      factor *= 1.4; razones.push(`rota en ${m} ${m === 1 ? "mes" : "meses"}`);
+    } else { factor *= 1.15; razones.push("rota en enero 2027"); }
+  }
+
+  // El momento reordena DENTRO del tier, nunca entre tiers. Sin este tope,
+  // los bonos se multiplican entre sí y una carta de $140 con prisa de
+  // rotación se sube por encima de un cartón de $30,000 — que es justo el
+  // consejo que este orden existe para no dar. La brecha más estrecha entre
+  // tiers es S→A (100/70 = 1.43), así que el rango del factor (1.19/0.84 =
+  // 1.42) se queda por debajo.
+  factor = Math.min(1.19, Math.max(0.84, factor));
+
+  // 4) Lo que ya está en subasta no compite consigo mismo. Este sí hunde a
+  // través de tiers, a propósito: va después del tope.
+  if (c.estado === "listada") { factor *= 0.2; razones.push("ya está en subasta"); }
+
+  return { score: Math.round(base * factor), razones, ...t };
+}
+
+function sugerencia(c) {
+  const mxnValor = c.precio_usd * TC;
+  const inicio = Math.max(10, Math.round(mxnValor * 0.40 / 10) * 10);
+  const incBruto = mxnValor * 0.05;
+  const inc = incBruto <= 7 ? 5 : incBruto <= 15 ? 10 : incBruto <= 35 ? 20 : 50;
+  const viernes = proximoViernesQuincena();
+  const dia = viernes.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" });
+  const cv = conveniencia(c);
+  const dem = ["nadie la juega", "de nicho", "se juega", "muy jugada", "staple absoluto"][cv.demanda];
+  let html = `<div class="sugerencia">
+    <span class="tier ${cv.clase}">${cv.nombre}</span> — ${esc(cv.nota)}<br>
+    💎 Valor: <b>$${c.precio_usd} USD</b> ≈ <b>${mxn(Math.round(mxnValor))}</b> (TC ${TC})<br>
+    👥 Demanda: <b>${dem}</b>${c.edhrec_rank ? ` (puesto ${c.edhrec_rank} en mazos de Commander)` : ""}<br>
+    🔨 Sugerencia: inicio <b>${mxn(inicio)}</b> · incremento <b>${mxn(inc)}</b> · duración <b>5 días</b><br>
+    📅 Cierre: <b>${dia}, 8:00–9:30 pm</b> (viernes de quincena; escalona 20–30 min si cierras varias)`;
+  if (cv.razones.length) html += `<br>🎯 Hoy: ${esc(cv.razones.join(" · "))}`;
+  if (mxnValor * 0.4 < 100 && c.precio_usd < 5) {
+    html += `<br>📦 Vale &lt;$5: mejor <b>en lote temático</b> que individual (estrategia §2).`;
+  }
+  html += `</div>`;
+  return html;
+}
+
+function pintar() {
+  const cont = document.getElementById("inventario");
+  const orden = document.getElementById("orden").value;
+  const vivas = CARTAS.filter((c) => !c.no_encontrada);
+  const ORDEN_TIER = { S: 0, A: 1, B: 2, C: 3, D: 4 };
+  // A igual conveniencia (pasa seguido: el tope del factor hace que un tier
+  // entero empate), primero la que deja más dinero.
+  if (orden === "conviene") vivas.sort((a, b) =>
+    (conveniencia(b).score - conveniencia(a).score) || ((b.precio_usd || 0) - (a.precio_usd || 0)));
+  if (orden === "tier") vivas.sort((a, b) =>
+    (ORDEN_TIER[tierDe(a).tier] - ORDEN_TIER[tierDe(b).tier]) || ((b.precio_usd || 0) - (a.precio_usd || 0)));
+  if (orden === "cambio") vivas.sort((a, b) => Math.abs(cambioPct(b)) - Math.abs(cambioPct(a)));
+  if (orden === "precio") vivas.sort((a, b) => (b.precio_usd || 0) - (a.precio_usd || 0));
+  if (orden === "nombre") vivas.sort((a, b) => a.nombre.localeCompare(b.nombre));
+
+  if (!vivas.length) { cont.innerHTML = `<p class="muted">Importa tus cartas para empezar.</p>`; return; }
+  cont.innerHTML = vivas.map((c) => {
+    const pct = cambioPct(c);
+    const flecha = pct > 1 ? `<span class="cambio-sube">▲ ${pct.toFixed(1)}%</span>`
+      : pct < -1 ? `<span class="cambio-baja">▼ ${Math.abs(pct).toFixed(1)}%</span>`
+      : `<span class="muted">—</span>`;
+    const nom = esc(c.scryfall_nombre || c.nombre);
+    const cv = conveniencia(c);
+    // La razón solo cuando el orden es por conveniencia: en los otros, ruido
+    const razon = (orden === "conviene" && cv.razones.length)
+      ? `<span class="razon">${esc(cv.razones.slice(0, 2).join(" · "))}</span>` : "";
+    return `<div class="fila-carta" data-id="${c.id}">
+      <span class="nombre">${c.imagen ? `<a href="#" class="verimg" data-inv="${c.id}"><b>${nom}</b></a>` : `<b>${nom}</b>`}
+        ${c.cantidad > 1 ? `<span class="badge">x${c.cantidad}</span>` : ""}
+        ${c.foil ? `<span class="badge">✨ foil</span>` : ""}
+        ${c.estado === "listada" ? `<span class="badge info">listada</span>` : ""}
+        <small class="set">${c.scryfall_id
+          ? `${esc(c.set_nombre || "")} (${esc(c.set_code || "")})${c.numero ? " #" + esc(c.numero) : ""}`
+          : `<i>cualquier edición${c.set_code ? ` — cotiza con ${esc(c.set_code)}` : ""}</i>`}</small>
+        ${razon}</span>
+      ${c.precio_usd ? `<span class="tier ${cv.clase}" title="${esc(cv.nota)}">${esc(cv.tier)}</span>` : ""}
+      <span>${c.precio_usd ? `$${c.precio_usd}` : "<span class='muted'>sin precio</span>"}</span>
+      ${flecha}
+      <canvas class="spark" data-carta="${c.id}" hidden></canvas>
+      <button class="btn sm" data-subastar="${c.id}" ${c.precio_usd ? "" : "disabled"}
+        title="Mandarla a subasta con todo calculado">📤</button>
+      <button class="btn sm sec" data-fijar="${c.id}" title="Elegir/cambiar la edición">🎴</button>
+      <select class="estado" data-estado="${c.id}">
+        <option value="en_coleccion" ${c.estado === "en_coleccion" ? "selected" : ""}>colección</option>
+        <option value="listada" ${c.estado === "listada" ? "selected" : ""}>listada</option>
+        <option value="vendida" ${c.estado === "vendida" ? "selected" : ""}>vendida</option>
+      </select>
+      <button class="btn sm sec" data-sugerir="${c.id}" ${c.precio_usd ? "" : "disabled"}>🔨</button>
+      <button class="btn sm sec" data-borrar="${c.id}">✕</button>
+      <div class="detalle" id="det-${c.id}" style="width:100%"></div>
+    </div>`;
+  }).join("");
+
+  cont.querySelectorAll("[data-sugerir]").forEach((b) => b.onclick = () => abrirDetalle(b.dataset.sugerir));
+  cont.querySelectorAll("[data-fijar]").forEach((b) => b.onclick = () => fijarEdicion(b.dataset.fijar));
+  cont.querySelectorAll("[data-subastar]").forEach((b) => b.onclick = () => mandarASubastar(b.dataset.subastar));
+  cont.querySelectorAll("[data-inv]").forEach((a) => a.onclick = (ev) => {
+    ev.preventDefault();
+    const c = CARTAS.find((x) => x.id === a.dataset.inv);
+    verImagen({ nombre: c.scryfall_nombre || c.nombre, imgs: [c.imagen],
+      pie: c.scryfall_id ? `${c.set_nombre} (${c.set_code})${c.numero ? " #" + c.numero : ""}` : "edición sin fijar" });
+  });
+  cont.querySelectorAll("[data-borrar]").forEach((b) => b.onclick = async () => {
+    if (!confirm("¿Quitar esta carta del asesor? (su historial de precios también se va)")) return;
+    const id = b.dataset.borrar;
+    await limpiarHistorial(id);
+    await pb.collection("asesor_cartas").delete(id);
+    if (FIJAR === id) FIJAR = null; // se le estaba eligiendo edición
+    await cargar();
+    if (RES.length) pintarResultados();
+  });
+  cont.querySelectorAll("[data-estado]").forEach((s) => s.onchange = async () => {
+    await pb.collection("asesor_cartas").update(s.dataset.estado, { estado: s.value });
+    toast("Estado guardado ✓");
+  });
+}
+
+// ─── Del inventario a la subasta, con todo hecho ────────────────────────
+//
+// El título se arma en el formato que el 💎 del panel sabe leer —
+// "Rhystic Study (J22) FOIL"— para que al aprobarla cotice sola ESA
+// impresión y el valor de referencia salga solo. El estado va NM: si el
+// cartón no lo está, se cambia en el formulario antes de enviar.
+function datosSubasta(c) {
+  const mxnValor = (c.precio_usd || 0) * TC;
+  const inicio = Math.max(10, Math.round(mxnValor * 0.40 / 10) * 10);
+  const incBruto = mxnValor * 0.05;
+  const inc = incBruto <= 7 ? 5 : incBruto <= 15 ? 10 : incBruto <= 35 ? 20 : 50;
+
+  const cierre = proximoViernesQuincena();
+  cierre.setHours(20, 30, 0, 0); // dentro de la ventana 8:00–9:30 pm
+  const p = (n) => String(n).padStart(2, "0");
+  const ends = `${cierre.getFullYear()}-${p(cierre.getMonth() + 1)}-${p(cierre.getDate())}T${p(cierre.getHours())}:${p(cierre.getMinutes())}`;
+
+  const nombre = c.scryfall_nombre || c.nombre;
+  const titulo = [nombre, c.set_code ? `(${c.set_code})` : "", c.foil ? "FOIL" : ""]
+    .filter(Boolean).join(" ");
+
+  const notas = [
+    c.set_nombre ? `${c.set_nombre}${c.numero ? ` #${c.numero}` : ""}` : "",
+    c.rareza ? c.rareza : "",
+    `Referencia de mercado: $${c.precio_usd} USD (${mxn(Math.round(mxnValor))} al TC ${TC}).`,
+  ].filter(Boolean).join(" · ");
+
+  return { titulo, inicio, inc, ends, notas, cierre, mxnValor };
+}
+
+function mandarASubastar(id) {
+  const c = CARTAS.find((x) => x.id === id);
+  if (!c || !c.precio_usd) { toast("Esa carta no tiene precio todavía.", true); return; }
+  const d = datosSubasta(c);
+  const cv = conveniencia(c);
+  const dias = Math.round((d.cierre - new Date()) / 86400000);
+
+  let aviso = `${d.titulo}\n\n` +
+    `Inicio ${mxn(d.inicio)} · incremento ${mxn(d.inc)} · estado NM\n` +
+    `Cierre: ${d.cierre.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" })} 8:30 pm (en ${dias} días)\n` +
+    `Tier ${cv.tier}: ${cv.nota}\n\n`;
+  if (cv.tier === "D") aviso += "⚠️ Esta es de lote: sola difícilmente se mueve.\n";
+  if (dias > 12) aviso += "⚠️ La quincena queda lejos; considera acortar la fecha en el formulario.\n";
+  if (c.estado === "listada") aviso += "⚠️ Ya la tienes marcada como listada.\n";
+  aviso += "Se abre el formulario con todo lleno; solo faltan las fotos.";
+  if (!confirm(aviso)) return;
+
+  const q = new URLSearchParams({
+    titulo: d.titulo, inicio: String(d.inicio), incremento: String(d.inc),
+    estado: "NM", ends: d.ends, notas: d.notas, asesor: c.id,
+  });
+  location.href = `/vender.html?${q}`;
+}
+
+async function abrirDetalle(id) {
+  const c = CARTAS.find((x) => x.id === id);
+  const det = document.getElementById("det-" + id);
+  if (det.innerHTML) { det.innerHTML = ""; return; }
+  det.innerHTML = sugerencia(c) + `<p class="mini muted" id="hist-${id}">Cargando historial…</p>`;
+  const hist = await pb.collection("asesor_precios").getFullList({ filter: `carta = "${id}"`, sort: "created" });
+  const linea = document.getElementById("hist-" + id);
+  if (hist.length < 2) { linea.textContent = `Historial: ${hist.length} punto(s) — la gráfica aparece con más días.`; return; }
+  linea.textContent = `Historial: ${hist.length} puntos, de ${fecha(hist[0].created)} a ${fecha(hist[hist.length - 1].created)}`;
+  const cv = document.querySelector(`canvas[data-carta="${id}"]`);
+  cv.hidden = false;
+  const ctx = cv.getContext("2d");
+  const w = cv.width = 120, h = cv.height = 30;
+  const vals = hist.map((x) => x.usd);
+  const min = Math.min(...vals), max = Math.max(...vals) || 1;
+  ctx.strokeStyle = vals[vals.length - 1] >= vals[0] ? "#2f9e44" : "#c92a2a";
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  vals.forEach((v, i) => {
+    const x = (i / (vals.length - 1)) * (w - 4) + 2;
+    const y = h - 3 - ((v - min) / (max - min || 1)) * (h - 6);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function pintarNoEncontradas() {
+  const malas = CARTAS.filter((c) => c.no_encontrada);
+  document.getElementById("card-no-encontradas").hidden = !malas.length;
+  document.getElementById("no-encontradas").innerHTML = malas.map((c) => `
+    <div class="row" style="margin:6px 0">
+      <input type="text" value="${esc(c.nombre)}" data-corregir="${c.id}" style="flex:1;min-width:160px">
+      <button class="btn sm sec" data-guardar="${c.id}">Guardar</button>
+      <button class="btn sm sec" data-borrar2="${c.id}">✕</button>
+    </div>`).join("");
+  document.querySelectorAll("[data-guardar]").forEach((b) => b.onclick = async () => {
+    const id = b.dataset.guardar;
+    const v = document.querySelector(`[data-corregir="${id}"]`).value.trim();
+    if (!v) return;
+    // Se suelta también el fijado: si estaba pegada a una impresión que
+    // Scryfall no reconoce, seguir pidiéndola por ese id no la rescata.
+    // Con el nombre corregido vuelve a cotizar, y el 🎴 la re-fija.
+    await pb.collection("asesor_cartas").update(id, { nombre: v, scryfall_nombre: "", scryfall_id: "", no_encontrada: false });
+    toast("Corregida; refresca precios para verificarla ✓");
+    await cargar();
+  });
+  document.querySelectorAll("[data-borrar2]").forEach((b) => b.onclick = async () => {
+    const id = b.dataset.borrar2;
+    await limpiarHistorial(id);
+    await pb.collection("asesor_cartas").delete(id);
+    if (FIJAR === id) FIJAR = null;
+    await cargar();
+  });
+}
+
+function pintarStats() {
+  const vivas = CARTAS.filter((c) => c.estado !== "vendida" && c.precio_usd);
+  const usd = vivas.reduce((s, c) => s + c.precio_usd * (c.cantidad || 1), 0);
+  document.getElementById("stats").innerHTML =
+    `<b>${CARTAS.length}</b> cartas · valor seguido: <b>$${usd.toFixed(0)} USD</b> ≈ <b>${mxn(Math.round(usd * TC))}</b>`;
+}
+
+async function cargar() {
+  CARTAS = await pb.collection("asesor_cartas").getFullList({ sort: "nombre" });
+  pintarStats(); pintar(); pintarNoEncontradas();
+}
+
+// El historial de precios pertenece a una impresión concreta. Cuando una
+// carta cambia de edición (o de acabado), la serie vieja es de otro cartón:
+// si se quedara, el cron calcularía el cambio de 7 días contra ella (▲
+// 127,000 % de un Sol Ring de $1.30 a uno de $1,657) y la sparkline dibujaría
+// un muro. Se borra y la serie vuelve a empezar.
+async function limpiarHistorial(id) {
+  const hist = await pb.collection("asesor_precios").getFullList({ filter: `carta = "${id}"` });
+  for (const h of hist) await pb.collection("asesor_precios").delete(h.id);
+  return hist.length;
+}
+
+// Parser de listas: nombres sueltos, Moxfield/Arena ("1 Sol Ring (C21) 263
+// *F*"), encabezados de mazo (Deck/Sideboard/Commander…) y JSON (arreglo de
+// strings o de objetos con name/quantity). La edición y el número de
+// coleccionista NO se tiran: con ellos la carta queda fijada a su impresión.
+// Devuelve [{nombre, cantidad, set, numero, foil}].
+function parseListaImportar(texto) {
+  texto = texto.trim();
+  if (texto.startsWith("[") || texto.startsWith("{")) {
+    try {
+      let j = JSON.parse(texto);
+      if (!Array.isArray(j)) j = [j];
+      const items = j.map((x) => typeof x === "string"
+        ? { nombre: x.trim(), cantidad: 1, set: "", numero: "", foil: false }
+        : { nombre: String(x.name || x.nombre || "").trim(),
+            cantidad: Math.max(1, parseInt(x.quantity ?? x.qty ?? x.cantidad ?? 1, 10) || 1),
+            set: String(x.set || x.set_code || x.edicion || "").toLowerCase(),
+            numero: String(x.collector_number ?? x.number ?? x.numero ?? "").trim(),
+            foil: !!(x.foil || x.isFoil) })
+        .filter((x) => x.nombre);
+      if (items.length) return items;
+    } catch (_) { /* no era JSON válido: se intenta como texto */ }
+  }
+  const out = [];
+  for (let linea of texto.split("\n")) {
+    linea = linea.trim();
+    if (!linea) continue;
+    // Encabezado solo si la línea ES el encabezado ("Deck", "Sideboard:",
+    // "Commander (1)"). Como prefijo se comería cartas reales: Commander's
+    // Plate ($43 USD), Commander's Sphere, About Face, Deck the Halls…
+    if (/^(deck|sideboard|commander|companion|maybeboard|considering|about|tokens?)\s*:?\s*(\(\d+\))?\s*$/i.test(linea)) continue;
+    if (linea.startsWith("//") || linea.startsWith("#")) continue;
+    let cantidad = 1, set = "", numero = "", foil = false;
+    const m = linea.match(/^(\d+)\s*x?\s+(.+)$/i);
+    if (m) { cantidad = Math.min(999, parseInt(m[1], 10) || 1); linea = m[2]; }
+    if (/\*F\*\s*$/i.test(linea)) { foil = true; }
+    linea = linea.replace(/\s*\*[A-Z]+\*\s*$/i, "").trim();
+    // "(C21) 263" al final: edición y número de coleccionista — se guardan.
+    // El número acepta cualquier token: los promos traen estrella ("8★").
+    const ms = linea.match(/^(.*?)\s*[\(\[]([A-Za-z0-9]{2,6})[\)\]]\s*(\S+)?\s*$/);
+    if (ms) { linea = ms[1].trim(); set = ms[2].toLowerCase(); numero = (ms[3] || "").trim(); }
+    if (linea) out.push({ nombre: linea, cantidad, set, numero, foil });
+  }
+  return out;
+}
+
+// Resuelve en Scryfall los items que traen edición, para fijarlos a su
+// impresión. Devuelve un arreglo paralelo a items (carta o null).
+//
+// Dos pasadas, y en ese orden por una razón: el número de coleccionista
+// distingue variantes que valen MUY distinto (borderless, etched, extended),
+// pero un número equivocado en la lista apunta a OTRA CARTA del mismo set.
+// Por eso el nombre manda: si no coincide con lo que respondió el número, se
+// reintenta por nombre + edición. Si la red falla, todo cae a nombre suelto,
+// como antes — el import nunca aborta por esto.
+async function resolverImpresiones(items) {
+  const res = new Array(items.length).fill(null);
+  const desajustes = [];
+  const norm = (s) => String(s || "").toLowerCase().split(" // ")[0].trim();
+
+  const lotear = async (pendientes, idFn, claveFn) => {
+    for (let i = 0; i < pendientes.length; i += 75) {
+      const lote = pendientes.slice(i, i + 75);
+      try {
+        const r = await fetch(`${SCRY}/cards/collection`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ identifiers: lote.map((x) => idFn(x.it)) }),
+        });
+        const j = await r.json();
+        const idx = {};
+        for (const carta of (j.data || [])) idx[claveFn(carta)] = carta;
+        for (const x of lote) {
+          const carta = idx[claveFn(null, x.it)];
+          if (!carta) continue;
+          if (norm(carta.name) !== norm(x.it.nombre)) { desajustes.push(x.it.nombre); continue; }
+          res[x.i] = carta;
+        }
+      } catch (_) { /* ese lote se queda sin edición y se importa por nombre */ }
+    }
+  };
+
+  const conIndice = items.map((it, i) => ({ it, i }));
+  // 1) edición + número exacto
+  await lotear(
+    conIndice.filter((x) => x.it.set && x.it.numero),
+    (it) => ({ set: it.set, collector_number: it.numero }),
+    (carta, it) => carta
+      ? `${String(carta.set).toLowerCase()}|${carta.collector_number}`
+      : `${it.set}|${it.numero}`);
+  // 2) los que quedaron sin resolver (o cuyo número apuntaba a otra carta):
+  //    nombre + edición
+  await lotear(
+    conIndice.filter((x) => x.it.set && !res[x.i]),
+    (it) => ({ name: it.nombre, set: it.set }),
+    (carta, it) => carta
+      ? `${norm(carta.name)}|${String(carta.set).toLowerCase()}`
+      : `${norm(it.nombre)}|${it.set}`);
+
+  res.desajustes = desajustes.length;
+  return res;
+}
+
+async function importar() {
+  const items = parseListaImportar(document.getElementById("lista-importar").value);
+  if (!items.length) { toast("No encontré nombres en lo pegado.", true); return; }
+  const st = document.getElementById("importar-status");
+  st.textContent = "Reconociendo ediciones en Scryfall…";
+  const impresiones = await resolverImpresiones(items);
+
+  // Tres índices, cada uno para una pregunta distinta:
+  //  · porId          — ¿ya tengo ESTA impresión? (llave exacta)
+  //  · porNombreSuelta — ¿tengo esta carta SIN edición, para adoptarla?
+  //  · porNombreTodas  — ¿tengo esta carta de cualquier forma? (líneas sin
+  //    edición: si ya la fijaste, la lista no debe duplicarla)
+  // Las claves incluyen la cara frontal, porque Scryfall llama a las de dos
+  // caras "Delver of Secrets // Insectile Aberration" y tú escribes la cara.
+  const clavesDe = (s) => {
+    const n = String(s || "").toLowerCase().trim();
+    return n ? (n.includes(" // ") ? [n, n.split(" // ")[0].trim()] : [n]) : [];
+  };
+  const porId = {}, porNombreSuelta = {}, porNombreTodas = {};
+  for (const c of CARTAS) {
+    if (c.scryfall_id) porId[c.scryfall_id] = c;
+    for (const k of [...clavesDe(c.nombre), ...clavesDe(c.scryfall_nombre)]) {
+      porNombreTodas[k] = c;
+      if (!c.scryfall_id) porNombreSuelta[k] = c;
+    }
+  }
+  let nuevas = 0, actualizadas = 0, fijadas = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const carta = impresiones[i];
+    const existente = carta
+      ? (porId[carta.id] || porNombreSuelta[clavesDe(carta.name).pop()])
+      : porNombreTodas[clavesDe(it.nombre)[0]];
+    if (existente) {
+      const cambios = {};
+      // La lista importada manda en cantidades (es tu inventario real)
+      if ((existente.cantidad || 1) !== it.cantidad) cambios.cantidad = it.cantidad;
+      // Y si la línea trae edición y la carta guardada no, se fija ahí. Al
+      // fijarla deja de ser "la del nombre": si más abajo viene otra edición
+      // de la misma carta, esa merece su propio renglón, no pisar a esta.
+      let fijando = false;
+      if (carta && !existente.scryfall_id) {
+        Object.assign(cambios, datosImpresion(carta, it.foil));
+        for (const k of [...clavesDe(existente.nombre), ...clavesDe(carta.name)]) delete porNombreSuelta[k];
+        fijando = true; fijadas++;
+      }
+      if (Object.keys(cambios).length) {
+        const act = await pb.collection("asesor_cartas").update(existente.id, cambios);
+        // Su historial era de la impresión anterior: no debe contaminar el
+        // cambio de 7 días de la nueva.
+        if (fijando) await limpiarHistorial(existente.id);
+        if (act.scryfall_id) porId[act.scryfall_id] = act;
+        for (const k of clavesDe(act.nombre)) porNombreTodas[k] = act;
+        actualizadas++;
+      }
+      continue;
+    }
+    const base = { nombre: it.nombre, cantidad: it.cantidad, condicion: "NM", estado: "en_coleccion" };
+    const creada = await pb.collection("asesor_cartas").create(
+      carta ? Object.assign(base, datosImpresion(carta, it.foil)) : base);
+    if (creada.scryfall_id) porId[creada.scryfall_id] = creada;
+    for (const k of [...clavesDe(creada.nombre), ...clavesDe(creada.scryfall_nombre)]) {
+      porNombreTodas[k] = creada;
+      if (!creada.scryfall_id) porNombreSuelta[k] = creada;
+    }
+    nuevas++;
+    if ((nuevas + actualizadas) % 25 === 0) st.textContent = `${nuevas + actualizadas} procesadas…`;
+  }
+  st.textContent = "";
+  toast(`${nuevas} nuevas · ${actualizadas} actualizadas` +
+    (fijadas ? ` (${fijadas} con su edición)` : "") +
+    ` · ${items.length - nuevas - actualizadas} sin cambios ✓` +
+    (impresiones.desajustes ? ` — ojo: ${impresiones.desajustes} línea(s) traían un número que no era de esa carta; usé el nombre` : ""));
+  document.getElementById("lista-importar").value = "";
+  await cargar();
+}
+
+// ——— Buscador consciente de ediciones ———
+//
+// Todo va directo a Scryfall desde el navegador (su API permite CORS, no hay
+// secreto que esconder). Tres entradas: nombre → sus ediciones con el precio
+// de cada una; nombre + edición → esa; solo edición → el set completo.
+const SCRY = "https://api.scryfall.com";
+let SETS = null;         // catálogo de ediciones, para reconocer "C21"
+let RES = [];            // impresiones que se están mostrando
+let RES_VIS = 25;        // cuántas se pintan (el resto, bajo botón)
+let RES_SIG = null;      // siguiente página de Scryfall, si la hay
+let RES_TITULO = "";
+let RES_NOTA = "";
+let RES_GEN = 0;         // generación de búsqueda: descarta respuestas que llegan tarde
+let FIJAR = null;        // id de la carta del inventario a la que se le elige edición
+
+function precioDe(carta, foil) {
+  const p = carta.prices || {};
+  return foil ? (parseFloat(p.usd_foil || p.usd_etched || "0") || 0)
+              : (parseFloat(p.usd || "0") || 0);
+}
+
+// Las cartas de dos caras no traen image_uris arriba: viven en cada cara.
+function imagenesDe(carta) {
+  if (carta.image_uris) return [carta.image_uris.normal || carta.image_uris.large];
+  return (carta.card_faces || []).filter((f) => f.image_uris)
+    .map((f) => f.image_uris.normal || f.image_uris.large);
+}
+
+// Lo que se guarda de una impresión concreta: con scryfall_id lleno, el
+// refresco diario le sigue el precio a ESE cartón y no al nombre.
+function datosImpresion(carta, foil) {
+  const usd = precioDe(carta, foil) || precioDe(carta, !foil);
+  return {
+    nombre: carta.name, scryfall_nombre: carta.name, scryfall_id: carta.id,
+    set_code: String(carta.set || "").toUpperCase(), set_nombre: carta.set_name || "",
+    numero: String(carta.collector_number || ""), rareza: carta.rarity || "",
+    imagen: imagenesDe(carta)[0] || "", foil: !!foil,
+    precio_usd: usd, precio_prev7: usd, precio_at: usd ? new Date().toISOString() : "",
+    edhrec_rank: Number(carta.edhrec_rank) || 0,
+    legal_standard: !!(carta.legalities && carta.legalities.standard === "legal"),
+  };
+}
+
+// El catálogo solo se publica cuando llegó completo: si se guardara el objeto
+// vacío antes del await, un parpadeo de red (o una segunda búsqueda mientras
+// la primera viaja) dejaría muerta la búsqueda por edición el resto de la
+// sesión, sin aviso. Mientras viaja, las demás llamadas esperan la MISMA
+// promesa en vez de ver un catálogo a medio llenar.
+let SETS_P = null;
+function cargarSets() {
+  if (SETS) return Promise.resolve(SETS);
+  if (SETS_P) return SETS_P;
+  SETS_P = (async () => {
+    try {
+      const j = await (await fetch(`${SCRY}/sets`)).json();
+      const cat = { porCode: {}, lista: [] };
+      for (const s of (j.data || [])) {
+        if (s.digital) continue; // Arena/MTGO no se subastan en la mesa
+        cat.porCode[String(s.code).toLowerCase()] = s;
+        cat.lista.push(s);
+      }
+      if (cat.lista.length) SETS = cat; // solo se cachea si de veras llegó
+    } catch (_) { /* se reintenta en la próxima búsqueda */ }
+    SETS_P = null;
+    return SETS; // puede seguir siendo null: setDe() lo maneja
+  })();
+  return SETS_P;
+}
+
+// ¿El texto ES una edición? Por código ("c21") o por nombre ("Commander 2021").
+function setDe(txt) {
+  const t = txt.trim().toLowerCase();
+  if (!t || !SETS) return null;
+  if (SETS.porCode[t]) return SETS.porCode[t];
+  const exacto = SETS.lista.find((s) => s.name.toLowerCase() === t);
+  if (exacto) return exacto;
+  if (t.length >= 5) {
+    const empiezan = SETS.lista.filter((s) => s.name.toLowerCase().startsWith(t));
+    if (empiezan.length === 1) return empiezan[0];
+  }
+  return null;
+}
+
+// "Sol Ring (C21)" · "Sol Ring [c21]" · "sol ring set:c21"
+function parseConsulta(q) {
+  let m = q.match(/^(.+?)\s*[\(\[]\s*([A-Za-z0-9]{2,6})\s*[\)\]]\s*$/);
+  if (m) return { nombre: m[1].trim(), set: m[2].toLowerCase(), quitado: "" };
+  m = q.match(/^(.+?)\s+(?:set|e|ed|edicion|edición):\s*([A-Za-z0-9]{2,6})$/i);
+  if (m) return { nombre: m[1].trim(), set: m[2].toLowerCase(), quitado: "" };
+  // El paréntesis largo no es una edición sino el ACABADO —"(Borderless)",
+  // "(Showcase)", "(Extended Art)", "(Retro Frame)"—, y así pegado al nombre
+  // Scryfall no reconoce nada: "Aragorn, Hornburg Hero (Borderless)" no
+  // devolvía ni una carta. Se quita para buscar por el nombre y que la
+  // edición se elija después en la lista, que es donde se ve el acabado.
+  m = q.match(/^(.+?)\s*[\(\[]([^\)\]]{2,40})[\)\]]\s*$/);
+  if (m && m[1].trim().length >= 2) {
+    return { nombre: m[1].trim(), set: "", quitado: m[2].trim() };
+  }
+  return { nombre: q.trim(), set: "", quitado: "" };
+}
+
+async function scryBuscar(query, orden) {
+  const r = await fetch(`${SCRY}/cards/search?q=${encodeURIComponent(query)}&unique=prints&${orden || "order=usd&dir=desc"}`);
+  if (r.status === 404) return { data: [], total_cards: 0 }; // "no cards found"
+  return await r.json();
+}
+
+async function buscarScryfall(opts) {
+  opts = opts || {};
+  const q = String(opts.q !== undefined ? opts.q : document.getElementById("buscar-q").value).trim();
+  const cont = document.getElementById("buscar-res");
+  if (q.length < 2) { toast("Escribe al menos 2 letras.", true); return; }
+  cont.innerHTML = `<p class="muted">Buscando…</p>`;
+  RES = []; RES_VIS = 25; RES_SIG = null; RES_NOTA = "";
+  // Cada búsqueda es una generación: lo que llegue tarde de una anterior se
+  // tira en vez de pegarse a los resultados que ya están en pantalla.
+  const gen = ++RES_GEN;
+  try {
+    await cargarSets();
+    if (gen !== RES_GEN) return;
+    const { nombre, set, quitado } = parseConsulta(q);
+
+    // 1) Solo la edición → el set completo, lo caro primero
+    const soloSet = opts.forzarNombre ? null : setDe(q);
+    if (soloSet) {
+      const j = await scryBuscar(`set:${soloSet.code} game:paper`);
+      if (gen !== RES_GEN) return;
+      RES = j.data || []; RES_SIG = j.next_page || null;
+      RES_TITULO = `${esc(soloSet.name)} (${String(soloSet.code).toUpperCase()}) · ${j.total_cards || RES.length} cartas, de mayor a menor precio`;
+      RES_NOTA = `¿Buscabas una carta llamada “${esc(q)}”? <a href="#" id="como-nombre">Búscala por nombre</a>.`;
+      return pintarResultados();
+    }
+
+    // 2) Nombre + edición → derecho a esa impresión
+    if (set) {
+      const j = await scryBuscar(`${nombre} set:${set} game:paper`);
+      if (gen !== RES_GEN) return;
+      RES = j.data || []; RES_SIG = j.next_page || null;
+      const s = SETS && SETS.porCode[set];
+      RES_TITULO = `${esc(nombre)} en ${esc(s ? s.name : set.toUpperCase())}`;
+      if (!RES.length) {
+        cont.innerHTML = `<p class="muted">No encontré esa carta en esa edición.
+          <a href="#" id="como-nombre">Ver todas sus ediciones</a>.</p>`;
+        cont.querySelector("#como-nombre").onclick = (ev) => { ev.preventDefault(); buscarScryfall({ q: nombre }); };
+        return;
+      }
+      return pintarResultados();
+    }
+
+    // 3) Nombre suelto → si es una sola carta, sus ediciones; si hay varias, a elegir
+    const ac = await (await fetch(`${SCRY}/cards/autocomplete?q=${encodeURIComponent(nombre)}`)).json();
+    if (gen !== RES_GEN) return;
+    let nombres = ac.data || [];
+
+    // Autocompletar va por el principio del nombre y es literal: no perdona un
+    // acento que no escribiste ("Anduril" por "Andúril"), una coma que falta,
+    // ni palabras de más. La búsqueda difusa sí, así que es el último recurso
+    // antes de decirle a alguien que su carta no existe.
+    if (!nombres.length) {
+      const fz = await fetch(`${SCRY}/cards/named?fuzzy=${encodeURIComponent(nombre)}`);
+      if (gen !== RES_GEN) return;
+      if (fz.ok) {
+        const c = await fz.json();
+        if (c && c.name) {
+          await verEdiciones(c.name, gen);
+          if (gen !== RES_GEN) return;
+          RES_NOTA = `Entendí <b>${esc(c.name)}</b> a partir de “${esc(q)}”.`;
+          return pintarResultados();
+        }
+      }
+      cont.innerHTML = `<p class="muted">Nada con ese nombre (busca en inglés).</p>`;
+      return;
+    }
+
+    const exacta = nombres.find((n) => n.toLowerCase() === nombre.toLowerCase());
+    if (exacta || nombres.length === 1) {
+      await verEdiciones(exacta || nombres[0], gen);
+      if (gen !== RES_GEN) return;
+      if (quitado) {
+        RES_NOTA = `Quité “${esc(quitado)}” del nombre para poder buscarla: elige abajo la edición con ese acabado.`;
+        pintarResultados();
+      }
+      return;
+    }
+    cont.innerHTML = `<p class="hint">${nombres.length} cartas coinciden — elige cuál para ver sus ediciones:</p>` +
+      nombres.slice(0, 12).map((n) => `<div class="fila-carta">
+        <span class="nombre"><b>${esc(n)}</b></span>
+        <button class="btn sm sec" data-ver="${esc(n)}">Ver ediciones →</button></div>`).join("");
+  } catch (err) {
+    if (gen === RES_GEN) cont.innerHTML = `<p class="muted">Scryfall no respondió; intenta en un momento.</p>`;
+  }
+}
+
+async function verEdiciones(nombre, genPrevia) {
+  const cont = document.getElementById("buscar-res");
+  const gen = genPrevia || ++RES_GEN;
+  cont.innerHTML = `<p class="muted">Buscando ediciones de ${esc(nombre)}…</p>`;
+  const j = await scryBuscar(`!"${nombre}" game:paper`);
+  if (gen !== RES_GEN) return;
+  RES = j.data || []; RES_SIG = j.next_page || null; RES_VIS = 25;
+  RES_TITULO = `${esc(nombre)} · ${j.total_cards || RES.length} ediciones, de mayor a menor precio`;
+  RES_NOTA = "";
+  pintarResultados();
+}
+
+function pintarResultados() {
+  const cont = document.getElementById("buscar-res");
+  if (!RES.length) { cont.innerHTML = `<p class="muted">Sin resultados.</p>`; return; }
+  // Lo que ya tienes: fijado (id+foil) y suelto (por nombre)
+  const fijadas = new Set(CARTAS.filter((c) => c.scryfall_id).map((c) => `${c.scryfall_id}|${c.foil ? 1 : 0}`));
+  // También por cara frontal: tú guardas "Delver of Secrets" y Scryfall la
+  // llama "Delver of Secrets // Insectile Aberration".
+  const porNombre = new Set(CARTAS.map((c) => String(c.scryfall_nombre || c.nombre).toLowerCase().split(" // ")[0].trim()));
+  // Si la carta a la que se le estaba eligiendo edición ya no existe (se
+  // borró desde el inventario), se suelta el estado: si no, los botones
+  // dirían "➕" pero intentarían actualizar un registro muerto.
+  let objetivo = FIJAR ? CARTAS.find((c) => c.id === FIJAR) : null;
+  if (FIJAR && !objetivo) FIJAR = null;
+
+  const filas = RES.slice(0, RES_VIS).map((carta, i) => {
+    const usd = precioDe(carta, false), foil = precioDe(carta, true);
+    const yaN = fijadas.has(`${carta.id}|0`), yaF = fijadas.has(`${carta.id}|1`);
+    const suelta = !yaN && !yaF && porNombre.has(String(carta.name).toLowerCase().split(" // ")[0].trim());
+    const btn = (f, txt) => `<button class="btn sm sec" data-add="${i}"${f ? ' data-foil="1"' : ""}>${txt}</button>`;
+    return `<div class="fila-carta">
+      <span class="nombre">
+        <a href="#" class="verimg" data-i="${i}"><b>${esc(carta.name)}</b></a>
+        ${suelta ? `<span class="badge">la tienes sin edición</span>` : ""}
+        <small class="set">${esc(carta.set_name || "")} (${esc(String(carta.set || "").toUpperCase())})
+          #${esc(String(carta.collector_number || ""))} · ${esc(carta.rarity || "")}</small>
+      </span>
+      <span>${usd ? `<b>$${usd}</b> <small class="muted">≈ ${mxn(Math.round(usd * TC))}</small>`
+                  : `<span class="muted">sin precio</span>`}
+        ${foil ? `<small class="muted"> · ✨ $${foil}</small>` : ""}</span>
+      ${/* una impresión que solo existe en foil (serializadas, Inventions) no
+            ofrece la versión normal: no la hay */ ""}
+      ${usd || !foil ? (yaN ? `<span class="badge ok">en tu lista</span>` : btn(false, objetivo ? "Fijar aquí" : "➕")) : ""}
+      ${foil ? (yaF ? `<span class="badge ok">✨ en tu lista</span>` : btn(true, objetivo ? "✨ Fijar foil" : "✨ foil")) : ""}
+    </div>`;
+  }).join("");
+
+  const faltan = RES.length - RES_VIS;
+  const pie = faltan > 0
+    ? `<button class="btn sm sec" id="mas-res">Mostrar ${Math.min(25, faltan)} más (${faltan} restantes)</button>`
+    : (RES_SIG ? `<button class="btn sm sec" id="mas-scry">Cargar más de Scryfall</button>` : "");
+
+  cont.innerHTML = `
+    <div class="res-cab"><b>${RES_TITULO}</b>
+      <span>
+        ${objetivo ? `<span class="badge info">eligiendo edición de ${esc(objetivo.nombre)} · <a href="#" id="cancelar-fijar">cancelar</a></span>` : ""}
+        <button class="btn sm sec" id="cerrar-res" title="Quitar estos resultados">✕ Cerrar</button>
+      </span>
+    </div>
+    ${RES_NOTA ? `<p class="hint">${RES_NOTA}</p>` : ""}
+    ${filas}
+    <div style="margin-top:8px">${pie}</div>`;
+}
+
+// Quitar los resultados de en medio sin perder el buscador
+function cerrarResultados() {
+  RES = []; RES_VIS = 25; RES_SIG = null; RES_TITULO = ""; RES_NOTA = "";
+  RES_GEN++;  // lo que venga en camino ya no aterriza aquí
+  FIJAR = null;
+  document.getElementById("buscar-res").innerHTML = "";
+  document.getElementById("buscar-q").value = "";
+  pintar(); // por si se estaba eligiendo edición: la fila vuelve a su estado
+}
+
+// Plegar el buscador completo. Se recuerda: si lo cerraste, sigue cerrado
+// la próxima vez que entres.
+function plegarBuscador(plegar, recordar) {
+  document.getElementById("zona-buscar").hidden = plegar;
+  document.getElementById("btn-plegar").textContent = plegar ? "▸" : "▾";
+  if (recordar) localStorage.setItem("asesor_buscador_plegado", plegar ? "1" : "0");
+}
+
+// Un solo escuchador delegado para todo el bloque de resultados: los botones
+// se repintan a cada rato y así ninguno queda muerto.
+async function clicResultados(ev) {
+  const cont = document.getElementById("buscar-res");
+  const ver = ev.target.closest("[data-ver]");
+  if (ver) { ev.preventDefault(); await verEdiciones(ver.dataset.ver); return; }
+
+  const img = ev.target.closest(".verimg");
+  if (img) {
+    ev.preventDefault();
+    const carta = RES[Number(img.dataset.i)];
+    verImagen({ nombre: carta.name, imgs: imagenesDe(carta), url: carta.scryfall_uri,
+      pie: `${carta.set_name} (${String(carta.set).toUpperCase()}) #${carta.collector_number}` });
+    return;
+  }
+
+  if (ev.target.closest("#como-nombre")) {
+    ev.preventDefault();
+    const q = document.getElementById("buscar-q").value.trim();
+    await buscarScryfall({ q: parseConsulta(q).nombre, forzarNombre: true });
+    return;
+  }
+  if (ev.target.closest("#cerrar-res")) { ev.preventDefault(); cerrarResultados(); return; }
+  if (ev.target.closest("#cancelar-fijar")) { ev.preventDefault(); FIJAR = null; pintarResultados(); return; }
+  if (ev.target.closest("#mas-res")) { RES_VIS += 25; pintarResultados(); return; }
+  if (ev.target.closest("#mas-scry")) {
+    const b = ev.target.closest("#mas-scry");
+    b.disabled = true; b.textContent = "Cargando…";
+    const url = RES_SIG, gen = RES_GEN; // la consulta que se está paginando
+    try {
+      const j = await (await fetch(url)).json();
+      if (gen !== RES_GEN) return; // ya hay otra búsqueda en pantalla
+      RES = RES.concat(j.data || []); RES_SIG = j.next_page || null; RES_VIS += 25;
+    } catch (_) {
+      if (gen !== RES_GEN) return;
+      toast("Scryfall no respondió.", true);
+    }
+    pintarResultados();
+    return;
+  }
+
+  const add = ev.target.closest("[data-add]");
+  if (!add) return;
+  const carta = RES[Number(add.dataset.add)];
+  const foil = add.dataset.foil === "1";
+  // La acción se decide con el MISMO dato que etiquetó al botón: si la carta
+  // objetivo ya no existe, "➕" agrega en vez de actualizar un id muerto.
+  const objetivo = FIJAR ? CARTAS.find((c) => c.id === FIJAR) : null;
+  if (!objetivo) FIJAR = null;
+  add.disabled = true;
+  try {
+    if (objetivo) {
+      await pb.collection("asesor_cartas").update(FIJAR, datosImpresion(carta, foil));
+      // El historial que traía era de OTRO cartón: dejarlo haría que mañana
+      // el cron calcule el cambio de 7 días contra una serie ajena.
+      const puntos = await limpiarHistorial(FIJAR);
+      FIJAR = null;
+      toast(`Edición fijada; el refresco diario ya sigue ese precio ✓` +
+        (puntos ? ` (se borraron ${puntos} punto(s) de historial de la impresión anterior)` : ""));
+    } else {
+      await pb.collection("asesor_cartas").create(Object.assign(
+        { cantidad: 1, condicion: "NM", estado: "en_coleccion" }, datosImpresion(carta, foil)));
+      toast(`Agregada (${carta.set_name}${foil ? ", foil" : ""}) con su precio de hoy ✓`);
+    }
+    await cargar();
+    pintarResultados();
+  } catch (err) { add.disabled = false; toast(errMsg(err), true); }
+}
+
+// Elegir/cambiar la edición de una carta que ya está en el inventario —
+// justo lo que necesitan las 300+ importadas por nombre.
+async function fijarEdicion(id) {
+  const c = CARTAS.find((x) => x.id === id);
+  FIJAR = id;
+  plegarBuscador(false); // si estaba cerrado, ábrelo: es a donde va a mirar
+  document.getElementById("buscar-q").value = c.scryfall_nombre || c.nombre;
+  document.getElementById("buscar-q").scrollIntoView({ behavior: "smooth", block: "center" });
+  await buscarScryfall({ q: c.scryfall_nombre || c.nombre, forzarNombre: true });
+}
+
+// Visor: la imagen de la impresión exacta, encima de la página.
+function verImagen(o) {
+  const imgs = (o.imgs || []).filter(Boolean);
+  if (!imgs.length) { toast("Esa carta no tiene imagen guardada; refresca precios.", true); return; }
+  let cara = 0;
+  const v = document.getElementById("visor");
+  const pintarVisor = () => {
+    v.innerHTML = `<div>
+      <img src="${esc(imgs[cara])}" alt="${esc(o.nombre)}">
+      <div class="visor-pie"><span>${esc(o.nombre)}${o.pie ? " — " + esc(o.pie) : ""}</span>
+        ${imgs.length > 1 ? `<button class="btn sm sec" id="voltear">↻ Otra cara</button>` : ""}
+        ${o.url ? `<a class="btn sm sec" href="${esc(o.url)}" target="_blank" rel="noopener">Scryfall ↗</a>` : ""}
+        <button class="btn sm sec" id="cerrar-visor">Cerrar</button></div></div>`;
+  };
+  pintarVisor();
+  v.hidden = false;
+  v.onclick = (ev) => {
+    if (ev.target.closest("#voltear")) { cara = (cara + 1) % imgs.length; pintarVisor(); return; }
+    if (ev.target.id === "visor" || ev.target.closest("#cerrar-visor")) v.hidden = true;
+  };
+}
+
+iniciar("asesor", async () => {
+  if (!logueado()) { irLogin(); return; }
+  if (!esRoot()) {
+    document.getElementById("candado").innerHTML =
+      `<p class="empty">🔒 Módulo privado del dueño.</p>`;
+    return;
+  }
+  document.getElementById("cuerpo").hidden = false;
+  try {
+    const cfg = (await pb.collection("config").getList(1, 1)).items[0];
+    if (cfg && cfg.tipo_cambio_usd) TC = cfg.tipo_cambio_usd;
+  } catch (_) { /* se queda el 18.5 */ }
+
+  document.getElementById("btn-importar-toggle").onclick = () => {
+    const z = document.getElementById("zona-importar");
+    z.hidden = !z.hidden;
+  };
+  document.getElementById("btn-importar").onclick = importar;
+  document.getElementById("btn-buscar").onclick = () => buscarScryfall();
+  document.getElementById("buscar-q").addEventListener("keydown", (e) => { if (e.key === "Enter") buscarScryfall(); });
+  document.getElementById("buscar-res").addEventListener("click", clicResultados);
+  // Plegar/desplegar el buscador (y recordar cómo lo dejaste)
+  document.getElementById("cab-buscar").onclick = () =>
+    plegarBuscador(!document.getElementById("zona-buscar").hidden, true);
+  plegarBuscador(localStorage.getItem("asesor_buscador_plegado") === "1");
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    // Esc cierra lo de encima: primero el visor, y si no, los resultados
+    const v = document.getElementById("visor");
+    if (!v.hidden) { v.hidden = true; return; }
+    if (RES.length) cerrarResultados();
+  });
+  document.getElementById("orden").onchange = pintar;
+  document.getElementById("btn-refrescar").onclick = async () => {
+    const b = document.getElementById("btn-refrescar");
+    b.disabled = true; b.textContent = "Consultando Scryfall…";
+    try {
+      const r = await pb.send("/api/x/asesor/refrescar", { method: "POST", body: {} });
+      toast(`${r.actualizadas}/${r.total} actualizadas` +
+        (r.no_encontradas ? ` · ${r.no_encontradas} sin reconocer` : "") +
+        (r.lotes_fallidos ? ` · ${r.lotes_fallidos} lote(s) fallaron` : "") + " ✓");
+      await cargar();
+    } catch (err) { toast(errMsg(err), true); }
+    b.disabled = false; b.textContent = "🔄 Refrescar precios";
+  };
+  await cargar();
+});
+</script>
+</body>
+</html>

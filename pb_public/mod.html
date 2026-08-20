@@ -1,0 +1,2794 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Panel — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+  <style>
+    .tile { flex: 1 1 130px; background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+    .tile b { display: block; font-size: 1.15rem; }
+    .persona { font-size: .88rem; }
+    .persona a { font-weight: 700; }
+    .colapsable summary { cursor: pointer; font-weight: 800; padding: 6px 0; }
+    video#scanner { width: 100%; border-radius: 12px; background: #000; }
+  </style>
+</head>
+<body>
+<main class="container wide">
+  <!-- El menú del panel: 10 pestañas no caben en una fila, y con overflow-x
+       salía una barra de scroll gris del ancho de la pantalla. Ahora van
+       AGRUPADAS por lo que uno hace con ellas (el día a día primero, la
+       administración al final) y la barra envuelve en vez de desplazarse.
+       En el teléfono se convierte en un menú de hamburguesa: 10 pestañas en
+       una pantalla de 375 px no son navegables de ninguna otra forma. -->
+  <nav class="navmod" id="navmod">
+    <button class="nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav-grupos">
+      <span class="nav-burger">☰</span> <span id="nav-actual">Cola</span>
+    </button>
+    <div class="nav-grupos" id="nav-grupos">
+      <div class="ngrupo" data-titulo="Operación">
+        <button data-tab="cola" class="active">📋 Cola <span id="n-cola" class="badge rojo" hidden></span></button>
+        <button data-tab="ordenes">📦 Órdenes</button>
+        <button data-tab="entrega">🔑 Entrega</button>
+      </div>
+      <div class="ngrupo" data-titulo="Dinero">
+        <button data-tab="pagos">💸 Pagos</button>
+        <button data-tab="expediente">🧾 Expediente</button>
+      </div>
+      <div class="ngrupo" data-titulo="Comunidad">
+        <button data-tab="usuarios">👥 Usuarios</button>
+        <button data-tab="whats">💬 WhatsApp <span id="n-whats" class="badge rojo" hidden></span></button>
+      </div>
+      <div class="ngrupo" data-titulo="Ajustes">
+        <button data-tab="zonas">🗺️ Tiendas</button>
+        <button data-tab="config">⚙️ Config</button>
+        <a class="tab-link" id="tab-asesor" href="/asesor.html" hidden>🧠 Asesor</a>
+      </div>
+    </div>
+  </nav>
+  <section id="tab-cola"></section>
+  <section id="tab-ordenes" hidden></section>
+  <section id="tab-entrega" hidden></section>
+  <section id="tab-pagos" hidden></section>
+  <section id="tab-usuarios" hidden></section>
+  <section id="tab-expediente" hidden></section>
+  <section id="tab-whats" hidden></section>
+  <section id="tab-zonas" hidden></section>
+  <section id="tab-config" hidden></section>
+</main>
+
+<dialog id="dlg-anuncio">
+  <h3>Publicada ✓ — pega el anuncio en el Canal</h3>
+  <pre class="anuncio" id="anuncio-texto"></pre>
+  <div class="btnrow">
+    <button class="btn" id="anuncio-copiar">📋 Copiar texto</button>
+    <button class="btn sec" onclick="document.getElementById('dlg-anuncio').close()">Cerrar</button>
+  </div>
+</dialog>
+
+<dialog id="dlg-garantia">
+  <h3 id="g-titulo">Marcar payout pagado</h3>
+  <p class="muted" id="g-sub"></p>
+  <div id="g-row-pagador">
+    <label class="field"><span>¿Quién la cubre?</span>
+      <select id="g-pagador"><option value="tienda">Tienda (Red Rabbit)</option><option value="moderador">Moderador</option><option value="miembro">Miembro</option></select>
+    </label>
+    <label class="field"><span>Nombre / detalle</span><input type="text" id="g-detalle" maxlength="120"></label>
+  </div>
+  <label class="field"><span>Vía del pago</span>
+    <select id="g-via"><option value="spei">SPEI</option><option value="efectivo">Efectivo (Red Rabbit)</option></select>
+  </label>
+  <label class="field"><span>Evidencia (referencia, opcional)</span><input type="text" id="g-evidencia" maxlength="300"></label>
+  <div class="btnrow">
+    <button class="btn" id="g-ok">Marcar pagado</button>
+    <button class="btn sec" onclick="document.getElementById('dlg-garantia').close()">Cancelar</button>
+  </div>
+</dialog>
+
+<!-- Solo lo ve el root: al moderador el botón 📣 le abre wa.me directo,
+     porque el número oficial de la app es del root y nada más. -->
+<dialog id="dlg-record">
+  <h3 id="rec-titulo">📣 Mandar recordatorio</h3>
+  <p class="muted" id="rec-sub"></p>
+  <div class="btnrow">
+    <button class="btn" onclick="recordarDesdeApp()">🤖 Desde el WhatsApp de la app</button>
+    <button class="btn sec" onclick="recordarDesdeMiTelefono()">📱 Desde mi WhatsApp</button>
+    <button class="btn sec" onclick="document.getElementById('dlg-record').close()">Cancelar</button>
+  </div>
+</dialog>
+
+<script>
+let tabActual = "cola";
+
+function persona(u, etiqueta) {
+  if (!u) return "";
+  return `<span class="persona">${etiqueta}: ${ligaUsuario(u)}
+    <a href="${waMe(u.phone)}" target="_blank">📱${esc(u.phone || "")}</a></span>`;
+}
+
+// Cualquier alias del panel es una liga a la página del usuario (su ficha
+// completa en 👥 Usuarios): ver quién es sin ir a buscarlo a mano.
+function ligaUsuario(u) {
+  if (!u || !u.id) return `<b>${esc(u?.alias || "?")}</b>`;
+  return `<a href="#" onclick="verUsuario('${u.id}');return false"
+    style="font-weight:700;text-decoration:underline dotted">${esc(u.alias || "?")}</a>`;
+}
+
+// El título de una subasta lleva a su expediente (solo el root, que es quien
+// puede abrirlo). Al moderador se le deja el texto tal cual: una liga que
+// contesta 403 es peor que no tenerla.
+function ligaSubasta(a, texto) {
+  const t = esc(texto || (a && a.titulo) || "?");
+  if (!a || !a.id || !esRoot()) return `<b>${t}</b>`;
+  return `<a href="#" onclick="irExpediente({auction:'${a.id}'});return false"
+    style="font-weight:700;text-decoration:underline dotted" title="Ver el expediente del dinero">${t}</a>`;
+}
+
+// Salta a 👥 Usuarios y abre la ficha con su historial. La lista carga
+// asíncrona tras el click de la pestaña, así que se espera a que exista la
+// fila; si nunca aparece es que ese usuario no opera en las zonas de quien
+// mira (el mismo recorte que hace la lista).
+async function verUsuario(uid) {
+  uFiltroChip = "todos"; // un chip activo podría esconder justo esa fila
+  document.querySelector('#navmod button[data-tab="usuarios"]').click();
+  for (let i = 0; i < 40 && !document.getElementById("uficha-" + uid); i++) {
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const celda = document.getElementById("uficha-" + uid);
+  if (!celda) { toast("Ese usuario no aparece en tus zonas.", true); return; }
+  abrirHistorialUsuario(uid);
+  celda.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function api(path, body) {
+  return pb.send(path, body ? { method: "POST", body } : {});
+}
+
+// Los handlers se guardan por id y los despacha UN solo listener del
+// documento. Antes se enganchaban con un setTimeout justo después de generar
+// el HTML, y bastaba un await entre medias —cargarPagos hace otra consulta
+// antes de insertar— para que el timeout corriera cuando el botón todavía no
+// existía: getElementById devolvía null y el botón quedaba muerto sin avisar.
+const ACCIONES = new Map();
+
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button[data-accion]");
+  if (!btn) return;
+  const fn = ACCIONES.get(btn.dataset.accion);
+  if (!fn) return;
+  ev.preventDefault();
+  fn(ev);
+});
+
+// Cuándo nació cada handler. Es lo que separa "huérfano de verdad" de "recién
+// creado y todavía sin insertar", que es la diferencia que faltaba abajo.
+const ACCION_NACE = new Map();
+let purgaProgramada = false;
+
+function purgarAcciones() {
+  purgaProgramada = false;
+  const corte = Date.now() - 60000;
+  for (const k of [...ACCIONES.keys()]) {
+    if ((ACCION_NACE.get(k) || 0) > corte) continue; // aún en periodo de gracia
+    if (!document.querySelector(`[data-accion="${k}"]`)) {
+      ACCIONES.delete(k);
+      ACCION_NACE.delete(k);
+    }
+  }
+}
+
+function accion(label, fn, cls) {
+  const id = "b" + Math.random().toString(36).slice(2, 9);
+  ACCIONES.set(id, fn);
+  ACCION_NACE.set(id, Date.now());
+  // Los handlers huérfanos se sueltan para que el panel abierto todo el día no
+  // crezca sin fin, PERO la purga va aparte y con un minuto de gracia. Antes
+  // corría aquí mismo, en línea: cuando `accion()` se ejecuta el HTML todavía
+  // es un STRING y el botón no existe en el DOM, así que en cuanto una
+  // pantalla generaba más de 400 botones la purga borraba los handlers que se
+  // acababan de crear en ese mismo repintado. Se veía exactamente así:
+  // "marco varias subastas seguidas y llega un momento en que el botón ya no
+  // hace nada hasta que refresco", y el 📋 Historial de Usuarios muerto con la
+  // lista llena. Refrescar lo arreglaba porque el mapa volvía a cero.
+  // El diferido tampoco basta solo: cargarPagos hace otra consulta ENTRE
+  // generar el HTML e insertarlo, así que la gracia por tiempo es la que de
+  // verdad cierra el hueco.
+  if (ACCIONES.size > 400 && !purgaProgramada) {
+    purgaProgramada = true;
+    setTimeout(purgarAcciones, 2000);
+  }
+  return `<button class="btn sm ${cls || ""}" data-accion="${id}">${label}</button>`;
+}
+
+// ================= COLA DE MODERACIÓN =================
+
+async function cargarCola() {
+  const cont = document.getElementById("tab-cola");
+  const [enviadas, activas] = await Promise.all([
+    pb.collection("auctions").getFullList({ filter: "status = 'enviada'", sort: "created", expand: "vendedor" }),
+    pb.collection("auctions").getFullList({ filter: "status = 'activa'", sort: "ends_at" }),
+  ]);
+  document.getElementById("n-cola").hidden = enviadas.length === 0;
+  document.getElementById("n-cola").textContent = enviadas.length;
+
+  // Emergencias sobre subastas EN VIVO (audit: la ruta existía sin botón)
+  const activasHtml = activas.length ? `
+    <h2 style="margin-top:16px">🔴 Activas <span class="badge">${activas.length}</span></h2>` +
+    activas.map((a) => `
+      <div class="card flat">
+        <div class="row spread">
+          <span><span class="num-chip">${numFmt(a.numero)}</span> ${ligaSubasta(a)}
+            <small class="muted">· ${mxn(a.num_pujas ? a.precio_actual : a.monto_inicio)} · ${a.num_pujas} puja${a.num_pujas === 1 ? "" : "s"} · cierra ${fecha(a.ends_at)}</small>
+            <br><small class="muted">Referencia: ${a.valor_referencia > 0
+              ? `<b>${mxn(a.valor_referencia)}</b>`
+              : `<span class="badge warn">sin fijar</span> al cerrar la fija el remate`}</small></span>
+          <span class="btnrow" style="margin:0">
+            <a class="btn sm sec" href="/subasta.html?id=${a.id}" target="_blank">Ver</a>
+            ${accion("🎯 Referencia", () => cambiarReferencia(a), "sec")}
+            ${accion("🛑 Cancelar", () => cancelarActiva(a.id), "sec")}
+          </span>
+        </div>
+      </div>`).join("") : "";
+
+  if (!enviadas.length) {
+    cont.innerHTML = `<div class="empty"><div class="big">✅</div>Cola vacía — nada pendiente de aprobar.</div>` + activasHtml;
+    return;
+  }
+
+  cont.innerHTML = enviadas.map((a) => {
+    const v = a.expand?.vendedor;
+    const fotos = (a.fotos || []).map((f) =>
+      `<a href="${fotoURL(a, f)}" target="_blank"><img class="foto-mini" src="${fotoURL(a, f, "300x300")}"></a>`).join("");
+    const deposito = a.requiere_deposito
+      ? (a.carton_depositado
+        ? `<span class="badge ok">Depósito previo ✓</span>`
+        : `<span class="badge rojo">Requiere depósito previo (2+ strikes de vendedor)</span>
+           ${accion("📦 Cartón depositado", () => marcarDeposito(a.id), "sec")}`)
+      : "";
+    return `<div class="card">
+      <div class="row spread">
+        ${ligaSubasta(a)}
+        <span class="badge">${esc(a.estado_carta)}</span>
+      </div>
+      <div class="row" style="margin:8px 0">${fotos || "<small class='muted'>Sin fotos</small>"}</div>
+      <p class="muted" style="font-size:.9rem">
+        ${persona(v, "Vendedor")} ${v && v.strikes_vendedor ? `· ⚠️ ${v.strikes_vendedor} strike(s) de vendedor` : ""}<br>
+        Término: <b>${fechaLarga(a.ends_at)}</b> · Inicio: <b>${mxn(a.monto_inicio)}</b> · Incremento: <b>${mxn(a.incremento)}</b>
+        ${a.notas ? `<br>Notas: ${esc(a.notas)}` : ""}
+      </p>
+      ${deposito}
+      <div class="row" style="margin-top:10px">
+        <input type="number" id="ref-${a.id}" placeholder="Valor de referencia (MXN) — opcional" min="1" step="1"
+          style="flex:1;min-width:150px" inputmode="numeric" title="Base de la garantía del 65%; se puede dejar vacío y fijar después">
+        ${accion("💎 Precio", () => sugerirPrecio(a), "sec")}
+        ${accion("📦 Lote", () => zonaLote(a), "sec")}
+        ${accion("✅ Aprobar y publicar", () => aprobar(a.id, a.updated))}
+        ${accion("↩️ Regresar", () => rechazar(a.id), "sec")}
+      </div>
+      <div id="lote-${a.id}"></div>
+      <div id="precio-hint-${a.id}"></div>
+      <p class="hint">El valor de referencia es la base objetiva de la garantía del 65 % (§3.5). Fíjalo con criterio de
+        mercado — o déjalo vacío y publica: al cerrar lo fija el remate, y mientras corre lo puedes poner con 🎯 Referencia.</p>
+    </div>`;
+  }).join("") + activasHtml;
+}
+
+async function cancelarActiva(id) {
+  const motivo = prompt("Motivo de la cancelación (se avisa al vendedor y a TODOS los postores):");
+  if (!motivo) return;
+  try {
+    await api(`/api/x/mod/subastas/${id}/cancelar`, { motivo });
+    toast("Subasta cancelada; avisos encolados ✓");
+    cargarCola();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// Rellena el valor de referencia con el precio de mercado (Scryfall/TCGplayer
+// convertido con el tipo de cambio del panel). Es sugerencia: el campo queda
+// editable para ajustar por condición.
+async function sugerirPrecio(a) {
+  const hint = document.getElementById(`precio-hint-${a.id}`);
+  hint.innerHTML = `<p class="hint">Buscando precio…</p>`;
+  try {
+    const r = await pb.send(`/api/x/mod/precio?q=${encodeURIComponent(a.titulo)}`, {});
+    if (!r.encontrado) {
+      hint.innerHTML = `<p class="hint">🤷 ${esc(r.motivo || "Sin resultado.")}</p>`;
+      return;
+    }
+    document.getElementById(`ref-${a.id}`).value = r.mxn;
+    hint.innerHTML = `<p class="hint">💎 <b>${esc(r.nombre)}</b>${r.set ? ` · ${esc(r.set)}` : ""}${r.es_foil ? " · foil" : ""}
+      — $${r.usd} USD × ${r.tipo_cambio} = <b>${mxn(r.mxn)}</b> <small>(${esc(r.fuente)}; ajústalo si la condición lo amerita)</small>
+      ${r.interpretado ? `<br>⚠️ El título no era el nombre exacto: busqué <b>«${esc(r.consulta)}»</b>. Verifica que sea la carta.` : ""}</p>`;
+  } catch (err) {
+    hint.innerHTML = `<p class="hint">🤷 ${esc(errMsg(err))}</p>`;
+  }
+}
+
+// Lotes: el 💎 de una carta no sirve ("Lote de 24 auras" no es el nombre de
+// nada). Aquí se pega la lista y la suma sale sola. Arranca con las notas del
+// vendedor porque ahí es donde ya viene escrito qué trae el lote.
+function zonaLote(a) {
+  const z = document.getElementById(`lote-${a.id}`);
+  if (z.innerHTML) { z.innerHTML = ""; return; }
+  z.innerHTML = `
+    <label class="field" style="margin-top:8px"><span>Cartas del lote (una por línea; acepta
+      <code>2 Sol Ring (C21)</code>, viñetas y comas)</span>
+      <textarea id="lote-txt-${a.id}" rows="6" placeholder="Spider Umbra&#10;Angelic Destiny&#10;2 Ethereal Armor"></textarea>
+    </label>
+    <div class="row">
+      <button class="btn sm" id="lote-btn-${a.id}">📦 Cotizar lote</button>
+      <span class="hint" id="lote-status-${a.id}"></span>
+    </div>
+    <div id="lote-res-${a.id}"></div>`;
+  document.getElementById(`lote-txt-${a.id}`).value = a.notas || "";
+  document.getElementById(`lote-btn-${a.id}`).onclick = () => cotizarLote(a);
+}
+
+async function cotizarLote(a) {
+  const txt = document.getElementById(`lote-txt-${a.id}`).value.trim();
+  if (!txt) { toast("Pega la lista de cartas.", true); return; }
+  const st = document.getElementById(`lote-status-${a.id}`);
+  const res = document.getElementById(`lote-res-${a.id}`);
+  st.textContent = "Consultando Scryfall…";
+  try {
+    const r = await pb.send("/api/x/mod/precio-lote", { method: "POST", body: { lista: txt } });
+    st.textContent = "";
+    if (!r.encontrado) { res.innerHTML = `<p class="hint">🤷 ${esc(r.motivo || "Sin resultado.")}</p>`; return; }
+    document.getElementById(`ref-${a.id}`).value = r.total_mxn;
+    const filas = r.cartas.map((c) => `<div class="row spread" style="border-bottom:1px solid var(--line);padding:3px 0">
+      <span>${c.cantidad > 1 ? `<b>${c.cantidad}×</b> ` : ""}${esc(c.nombre)}
+        <small class="muted">${esc(c.set_code)}${c.foil ? " ✨" : ""}${c.interpretada ? " 🔎" : ""}</small></span>
+      <span>$${c.subtotal_usd}</span></div>`).join("");
+    res.innerHTML = `
+      <p class="hint">💎 <b>${r.cartas.length}</b> carta(s) · <b>${r.piezas}</b> pieza(s) —
+        $${r.total_usd} USD × ${r.tipo_cambio} = <b>${mxn(r.total_mxn)}</b>
+        <small>(${esc(r.fuente)})</small></p>
+      ${r.bulk >= r.piezas * 0.6
+        ? `<p class="hint">⚠️ ${r.bulk} de ${r.piezas} piezas valen menos de $1 USD: un lote de relleno
+           no se remata por la suma de sus partes. Considera bajar la referencia.</p>` : ""}
+      ${(r.interpretadas || []).length
+        ? `<p class="hint">🔎 Interpretadas (${r.interpretadas.length}): ${
+             r.interpretadas.map((i) => `«${esc(i.escrito)}» → <b>${esc(i.entendido)}</b>`).join(" · ")}
+           — el nombre escrito no era exacto y lo deduje. Revísalas antes de fiarte del total.</p>` : ""}
+      ${r.no_encontradas.length
+        ? `<p class="hint">🤔 Sin cotizar (${r.no_encontradas.length}): ${esc(r.no_encontradas.join(", "))}
+           — corrígelas en la lista y vuelve a cotizar, o ajusta el total a mano.</p>` : ""}
+      <details style="margin-top:6px"><summary class="hint">Ver desglose</summary>
+        <div style="font-size:.85rem;margin-top:4px">${filas}</div></details>`;
+  } catch (err) {
+    st.textContent = "";
+    res.innerHTML = `<p class="hint">🤷 ${esc(errMsg(err))}</p>`;
+  }
+}
+
+async function aprobar(id, updated) {
+  const ref = parseInt(document.getElementById("ref-" + id).value, 10);
+  // Publicar sin referencia se puede: no vale la pena dejar una subasta parada
+  // en la cola porque la app no supo reconocer el nombre de la carta. Pero que
+  // quede claro qué implica, porque de esa cifra cuelga la garantía.
+  if (!ref || ref <= 0) {
+    const sigue = confirm(
+      "Vas a publicar SIN valor de referencia.\n\n" +
+      "· Si el comprador no paga, la garantía se calculará sobre el remate " +
+      "(lo que la comunidad haya pagado), no sobre un valor de mercado.\n" +
+      "· Puedes fijarla después con el botón 🎯 Referencia, mientras la subasta corre.\n\n" +
+      "¿Publicar así?");
+    if (!sigue) return;
+  }
+  try {
+    const r = await api(`/api/x/mod/subastas/${id}/aprobar`,
+      { valor_referencia: (ref > 0 ? ref : ""), updated: updated });
+    document.getElementById("anuncio-texto").textContent = r.texto_formato;
+    document.getElementById("anuncio-copiar").onclick = () => copiar(r.texto_formato, "Anuncio copiado — pégalo en el Canal ✓");
+    document.getElementById("dlg-anuncio").showModal();
+    cargarCola();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// Corregir la referencia con la subasta ya corriendo. La cifra sale de lo que
+// la moderación sabe al aprobar; si después resulta que el 💎 se equivocó de
+// impresión, esto lo arregla sin cancelar una subasta con gente pujando.
+async function cambiarReferencia(a) {
+  const actual = a.valor_referencia > 0 ? String(a.valor_referencia) : "";
+  const v = prompt(
+    `Valor de referencia de #${numFmt(a.numero)} — ${a.titulo}\n\n` +
+    `Es la base de la garantía del 65 % si el comprador no paga.\n` +
+    (a.valor_referencia > 0 ? `Ahora está en ${mxn(a.valor_referencia)}.` : `Ahora no tiene ninguno.`),
+    actual);
+  if (v === null) return;
+  const nuevo = parseInt(v, 10);
+  if (!nuevo || nuevo <= 0) { toast("Un número de pesos mayor que cero.", true); return; }
+  const motivo = prompt("¿Por qué se cambia? (queda en la caja negra)") || "";
+  try {
+    const r = await api(`/api/x/mod/subastas/${a.id}/valor-referencia`,
+      { valor_referencia: nuevo, motivo: motivo });
+    toast(`Referencia: ${mxn(r.anterior)} → ${mxn(r.valor_referencia)} ✓`);
+    cargarCola();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function rechazar(id) {
+  const nota = prompt("Comentario para el vendedor (qué corregir):");
+  if (!nota) return;
+  try {
+    await api(`/api/x/mod/subastas/${id}/rechazar`, { nota });
+    toast("Regresada al vendedor ✓");
+    cargarCola();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function marcarDeposito(id) {
+  try {
+    await api(`/api/x/mod/subastas/${id}/deposito`, {});
+    toast("Depósito registrado ✓");
+    cargarCola();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// ================= ÓRDENES =================
+
+// Quién confirmó cada cobro y cómo entró: lo llena cargarOrdenes() de una
+// sola consulta (el dato vive en events, que el panel no puede leer directo).
+// Si la petición falla, las tarjetas se pintan igual sin esa línea.
+let COBROS = {};
+
+const GRUPOS_ORDEN = [
+  ["esperando_carton", "📦 Esperando cartón del vendedor"],
+  ["pendiente_pago", "💰 Pendientes de pago"],
+  ["pagada", "🔑 Pagadas — por entregar"],
+  ["en_disputa", "⚖️ En disputa"],
+  ["impago", "🚫 Impago — el vendedor decide"],
+  ["oferta_2do_lugar", "🥈 Ofrecidas al 2.º lugar"],
+  ["reembolso_pendiente", "↩️ Reembolso pendiente"],
+];
+
+function cardOrden(o) {
+  const a = o.expand?.auction;
+  const comp = o.expand?.comprador;
+  const vend = o.expand?.vendedor;
+  let acciones = "";
+
+  if (o.status === "esperando_carton") {
+    acciones = accion("📦 Cartón recibido en Red Rabbit", () => opSimple(o.id, "carton-recibido")) +
+      accion("📣 Recordar cartón", () => recordarOrden(o), "sec") +
+      accion("✖ Cancelar", () => cancelarOrden(o.id), "sec");
+  } else if (o.status === "pendiente_pago") {
+    acciones = accion("✅ Pago SPEI confirmado", () => confirmarPago(o.id, "spei")) +
+      accion("💵 Cobrado en efectivo", () => confirmarPago(o.id, "efectivo"), "ok") +
+      accion("📣 Recordar pago", () => recordarOrden(o), "sec") +
+      accion(o.prorroga_solicitada ? "🕐 Dar prórroga (LA PIDIÓ)" : "🕐 Prórroga", () => prorroga(o.id), o.prorroga_solicitada ? "warn" : "sec") +
+      accion("↩︎ Deshacer cartón", () => deshacer(o.id, "deshacer-carton"), "sec") +
+      accion("✖ Cancelar", () => cancelarOrden(o.id), "sec");
+  } else if (o.status === "pagada") {
+    acciones = `<a class="btn sm sec" href="#" onclick="irEntrega('${o.codigo_recoleccion}');return false">🔑 Entregar (código ${esc(o.codigo_recoleccion)})</a>` +
+      accion("↩︎ Deshacer pago", () => deshacer(o.id, "deshacer-pago"), "sec") +
+      accion("✖ Cancelar (reembolso)", () => cancelarOrden(o.id), "sec");
+  } else if (o.status === "en_disputa") {
+    acciones = accion("✅ Se entrega (payout normal)", () => resolverDisputa(o.id, "entregar")) +
+      accion("↩️ Procede reclamo (reembolso)", () => resolverDisputa(o.id, "reembolsar"), "warn");
+  } else if (o.status === "impago") {
+    // Impago colgado: la API ya dejaba resolverlo a moderación; faltaban botones
+    acciones = accion("🛡️ Garantía (en nombre del vendedor)", () => resolverImpago(o.id, "garantia")) +
+      accion("🔁 Cancelar para re-subasta", () => resolverImpago(o.id, "cancelar"), "sec");
+  } else if (o.status === "entregada") {
+    acciones = accion("↩︎ Deshacer entrega", () => deshacer(o.id, "deshacer-entrega"), "sec");
+  } else if (o.status === "oferta_2do_lugar") {
+    acciones = `<span class="muted">Expira: ${fecha(o.oferta_expira)} · ${mxn(o.oferta_monto)}</span>`;
+  }
+
+  // Cómo entró el dinero y quién lo dio por bueno. Se pinta en cuanto la orden
+  // está cobrada — y sobre todo en 'Pagadas — por entregar', que es donde
+  // alguien está a punto de soltar un cartón y quiere saber de dónde salió el
+  // pago sin abrir el historial.
+  const cob = COBROS[o.id];
+  const cobroLinea = cob ? `<p class="muted" style="font-size:.87rem">
+    ${cob.metodo === "efectivo" ? "💵 Cobrado en efectivo" : cob.metodo === "spei" ? "🏦 Cobrado por SPEI" : "💵 Cobrado"}
+    ${cob.fecha ? `el ${fecha(cob.fecha)}` : ""}
+    ${cob.sistema ? '· <span class="badge info">⚙️ automático</span>'
+      : cob.quien ? `· lo confirmó <b>${esc(cob.quien)}</b>` : ""}
+    ${cob.capturado && cob.monto_recibido && cob.monto_recibido !== o.monto_final
+      ? `· <span class="badge rojo">recibido ${mxn(cob.monto_recibido)}</span>` : ""}
+  </p>` : "";
+
+  const plazos = [];
+  if (o.carton_deadline && o.status === "esperando_carton") plazos.push(`cartón antes del <b>${fecha(o.carton_deadline)}</b>`);
+  if (o.pay_deadline && o.status === "pendiente_pago") plazos.push(`pago antes del <b>${fecha(o.pay_deadline)}</b>${o.prorroga ? " (con prórroga)" : ""}`);
+  if (o.recoleccion_deadline && o.status === "pagada") plazos.push(`recoger antes del <b>${fecha(o.recoleccion_deadline)}</b>`);
+
+  return `<div class="card">
+    <div class="row spread">
+      <span><span class="num-chip">${a ? numFmt(a.numero) : ""}</span> ${ligaSubasta(a)}
+        ${o.tipo === "segunda_oportunidad" ? '<span class="badge info">2.ª oportunidad</span>' : ""}
+        ${badgeOrden(o.status)}</span>
+      <b style="color:var(--accent)">${mxn(o.monto_final)}</b>
+    </div>
+    <div class="row" style="gap:16px;margin:4px 0">
+      ${persona(comp, "Comprador")} ${persona(vend, "Vendedor")}
+    </div>
+    <p class="muted" style="font-size:.87rem">💸 Remate ${mxn(o.monto_final)} − comisión ${mxn(o.comision)}
+      = <b style="color:var(--accent)">${mxn(o.payout_vendedor)} al vendedor</b></p>
+    ${cobroLinea}
+    ${plazos.length ? `<p class="muted" style="font-size:.87rem">⏳ ${plazos.join(" · ")}</p>` : ""}
+    ${o.motivo ? `<p class="muted" style="font-size:.87rem">📝 ${esc(o.motivo)}</p>` : ""}
+    <div class="btnrow">${acciones}${accion("🕵️ Historial", () => verEventos("order", o.id), "sec")}${
+      esRoot() ? accion("🧾 Expediente", () => irExpediente({ order: o.id }), "sec") : ""}</div>
+    <div id="ev-order-${o.id}"></div>
+  </div>`;
+}
+
+// ================= 🧾 EXPEDIENTE DEL DINERO (root-only) =================
+// La hoja que se imprime cuando alguien reclama: de quién entró, a qué
+// teléfono, cómo, cuándo, quién lo marcó, y a dónde salió. Todo lo pinta el
+// servidor desde events + payouts; aquí solo se formatea.
+
+let EXP = null; // el expediente cargado, para el CSV
+
+function expPersona(p, etiqueta) {
+  if (!p) return `<span class="muted">${etiqueta}: —</span>`;
+  const tel = p.phone
+    ? `<a href="${waMe(p.phone)}" target="_blank">📱${esc(p.phone)}</a>
+       <span class="copy-chip" onclick="copiar('${esc(p.phone)}','Teléfono copiado ✓')">📋</span>`
+    : `<span class="muted">(sin teléfono)</span>`;
+  return `<span class="persona">${etiqueta}: ${ligaUsuario(p)} ${tel}</span>`;
+}
+
+// "⚙️ automático" no es un hueco: ninguna ruta humana deja el actor vacío, así
+// que un actor vacío ES el cron. Decirlo explícito evita que parezca un dato
+// perdido cuando lo que pasó es que nadie apretó nada.
+function expQuien(q) {
+  if (!q) return `<span class="muted">— sin registro —</span>`;
+  if (q.sistema) return `<span class="badge info">⚙️ automático (cron)</span>`;
+  return `<b>${esc(q.alias)}</b>${q.rol === "root" ? " 👑" : ""}${q.phone ? ` <span class="muted">${esc(q.phone)}</span>` : ""}`;
+}
+
+async function cargarExpediente(sel) {
+  const cont = document.getElementById("tab-expediente");
+  if (!sel) {
+    cont.innerHTML = `<div class="card">
+      <h3>🧾 Expediente del dinero</h3>
+      <p class="muted">Todo lo que consta de una venta: quién pagó, a qué teléfono, cuánto,
+        en efectivo o SPEI, cuándo, <b>quién lo marcó como recibido</b>, y a dónde salió el dinero.</p>
+      <div class="row">
+        <input type="search" id="exp-buscar" placeholder="#número, carta, alias, teléfono o código" style="flex:1">
+        <button class="btn" id="exp-btn">🔎 Buscar</button>
+      </div>
+      <div id="exp-res" style="margin-top:10px"></div>
+    </div>
+    <div id="exp-ficha"></div>`;
+    document.getElementById("exp-btn").onclick = buscarExpediente;
+    document.getElementById("exp-buscar").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") buscarExpediente();
+    });
+    return;
+  }
+  await cargarExpediente(null); // pinta el buscador y luego la ficha
+  await abrirExpediente(sel);
+}
+
+// Salta a 🧾 Expediente desde cualquier otra pestaña (el botón de una orden).
+function irExpediente(sel) {
+  document.querySelector('#navmod button[data-tab="expediente"]').click();
+  abrirExpediente(sel); // el click ya pintó el buscador, y con él #exp-ficha
+}
+
+async function buscarExpediente() {
+  const term = document.getElementById("exp-buscar").value.trim();
+  const res = document.getElementById("exp-res");
+  if (!term) { res.innerHTML = ""; return; }
+  res.innerHTML = `<p class="muted">Buscando…</p>`;
+  try {
+    const r = await api(`/api/x/mod/expediente/buscar?q=${encodeURIComponent(term)}`);
+    res.innerHTML = (r.resultados || []).map((x) => `<div class="row spread"
+      style="padding:6px 0;border-bottom:1px solid var(--line)">
+      <span><span class="num-chip">${numFmt(x.numero)}</span> <b>${esc(x.titulo)}</b>
+        ${badgeOrden(x.status)}<br>
+        <small class="muted">${esc(x.vendedor)} → ${esc(x.comprador)} · ${mxn(x.monto_final)} · ${fecha(x.creada)}</small></span>
+      ${accion("🧾 Ver", () => abrirExpediente({ order: x.order }), "sec")}
+    </div>`).join("") || `<p class="muted">Sin resultados.</p>`;
+  } catch (err) { res.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`; }
+}
+
+async function abrirExpediente(sel) {
+  const ficha = document.getElementById("exp-ficha");
+  if (!ficha) return;
+  ficha.innerHTML = `<p class="muted">Cargando expediente…</p>`;
+  const qs = sel.order ? `order=${sel.order}` : `auction=${sel.auction}`;
+  try {
+    EXP = await api(`/api/x/mod/expediente?${qs}`);
+  } catch (err) { ficha.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`; return; }
+
+  const s = EXP.subasta, z = EXP.zona;
+  const cuenta = z ? (z.clabe_pago || z.cuenta_pago
+    ? `<small class="muted">🏦 Cuenta actual de ${esc(z.tienda)}: ${esc(z.titular_pago || "")}
+       ${esc(z.banco_pago || "")} ${esc(z.clabe_pago || z.cuenta_pago)}
+       <span class="copy-chip" onclick="copiar('${esc(z.clabe_pago || z.cuenta_pago)}','Cuenta copiada ✓')">📋</span></small>`
+    : `<small class="muted">🏦 ${esc(z.tienda)} — sin cuenta registrada</small>`) : "";
+
+  ficha.innerHTML = `<div class="card" style="margin-top:14px">
+    <div class="row spread">
+      <span><span class="num-chip">${numFmt(s.numero)}</span> <b style="font-size:1.1rem">${esc(s.titulo)}</b>
+        <span class="badge">${esc(s.estado_carta || "")}</span> ${badgeSubasta(s.status)}</span>
+      ${accion("📄 CSV", exportarExpediente, "sec")}
+    </div>
+    <p class="muted" style="font-size:.87rem">
+      Vendida por ${esc(s.vendedor?.alias || "?")} · ${s.num_pujas} puja${s.num_pujas === 1 ? "" : "s"}
+      · ${["activa", "enviada"].includes(s.status) ? "cierra" : "cerró"} ${fecha(s.ends_at)}<br>${cuenta}</p>
+    <p class="hint">Los teléfonos y CLABEs son los <b>actuales</b> de cada persona: si alguien
+      cambió de número después del movimiento, aquí sale el nuevo.</p>
+  </div>
+  ${EXP.ordenes.map(cardExpOrden).join("") ||
+    `<p class="muted">${["activa", "enviada"].includes(s.status)
+      ? "Todavía no hay dinero de por medio: esta subasta sigue " + (s.status === "activa" ? "corriendo." : "en revisión.")
+      : "Esta subasta no generó ninguna orden (cerró sin pujas)."}</p>`}`;
+  ficha.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function cardExpOrden(o) {
+  const c = o.cobro;
+  const entro = c
+    ? `<div class="card flat" style="background:var(--surface-2)">
+        <b style="color:var(--ok)">💵 ENTRÓ ${mxn(c.monto_recibido)}</b>
+        ${c.metodo === "efectivo" ? '<span class="badge">💵 Efectivo</span>' : '<span class="badge info">🏦 SPEI</span>'}
+        ${c.deshecho_despues ? '<span class="badge rojo">⚠️ deshecho después</span>' : ""}
+        <div style="margin:6px 0">${expPersona(o.comprador, "Pagó")}</div>
+        <table class="tabla-exp">
+          <tr><td class="muted">Cuándo</td><td>${fecha(c.fecha)}</td></tr>
+          <tr><td class="muted">Quién lo marcó</td><td>${expQuien(c.quien)}</td></tr>
+          <tr><td class="muted">Monto</td><td>${mxn(c.monto_recibido)}
+            ${c.monto_recibido !== c.monto_exacto
+              ? `<span class="badge rojo">≠ exacto ${mxn(c.monto_exacto)}</span>`
+              : (c.monto_capturado ? '<span class="badge ok">verificado</span>'
+                                   : '<span class="muted">(no consta captura del monto)</span>')}</td></tr>
+          ${c.referencia ? `<tr><td class="muted">Referencia</td><td><code>${esc(c.referencia)}</code></td></tr>` : ""}
+          ${c.nota ? `<tr><td class="muted">Nota</td><td>${esc(c.nota)}</td></tr>` : ""}
+        </table>
+      </div>`
+    : `<div class="card flat" style="background:var(--surface-2)"><span class="muted">💵 Sin cobro registrado todavía.</span></div>`;
+
+  const deshechos = (o.deshacer || []).map((d) => `<p class="muted" style="font-size:.85rem">
+    ↩︎ Pago deshecho el ${fecha(d.fecha)} por ${expQuien(d.quien)}${d.motivo ? ` — ${esc(d.motivo)}` : ""}
+    ${d.metodo_previo ? `<span class="muted">(era ${esc(d.metodo_previo)})</span>` : ""}</p>`).join("");
+
+  const tiposPay = { venta: "Venta (al vendedor)", garantia: "🛡️ Garantía", reembolso: "↩️ Reembolso" };
+  const salio = (o.salidas || []).map((p) => `<div class="card flat" style="background:var(--surface-2);margin-top:6px">
+    <b style="color:var(--warn)">💸 SALIÓ ${mxn(p.monto)}</b>
+    <span class="badge ${p.status === "pagado" ? "ok" : p.status === "cancelado" ? "rojo" : "warn"}">${esc(p.status)}</span>
+    <span class="muted">${tiposPay[p.tipo] || esc(p.tipo)}</span>
+    <div style="margin:6px 0">${expPersona(p.beneficiario, "Se le pagó a")}</div>
+    <table class="tabla-exp">
+      ${p.status === "pagado" ? `
+        <tr><td class="muted">Cuándo</td><td>${fecha(p.pagado_at)}</td></tr>
+        <tr><td class="muted">Quién lo marcó</td><td>${expQuien(p.quien)}</td></tr>
+        <tr><td class="muted">Vía</td><td>${p.via === "efectivo" ? "💵 Efectivo (caja)" : p.via === "spei" ? "🏦 SPEI" : "—"}</td></tr>
+        <tr><td class="muted">A la cuenta</td><td>${p.clabe_destino
+          ? `<code>${esc(p.clabe_destino)}</code> <span class="muted">(la del día del pago)</span>`
+          : (p.beneficiario?.clabe ? `<code>${esc(p.beneficiario.clabe)}</code> <span class="muted">(CLABE actual)</span>`
+                                   : '<span class="muted">efectivo / sin CLABE</span>')}</td></tr>` : ""}
+      ${p.evidencia ? `<tr><td class="muted">Evidencia</td><td>${esc(p.evidencia)}</td></tr>` : ""}
+      ${p.pagador ? `<tr><td class="muted">La cubrió</td><td>${esc(p.pagador)}${p.pagador_detalle ? ` — ${esc(p.pagador_detalle)}` : ""}</td></tr>` : ""}
+    </table>
+  </div>`).join("");
+
+  return `<div class="card" style="margin-top:12px">
+    <div class="row spread">
+      <span>${badgeOrden(o.status)} ${o.tipo === "segunda_oportunidad" ? '<span class="badge info">2.ª oportunidad</span>' : ""}
+        <span class="muted">orden del ${fecha(o.creada)}</span></span>
+      <b style="color:var(--accent)">${mxn(o.monto_final)}</b>
+    </div>
+    <div class="row" style="gap:16px;margin:6px 0">
+      ${expPersona(o.comprador, "Comprador")} ${expPersona(o.vendedor, "Vendedor")}
+    </div>
+    ${entro}
+    ${deshechos}
+    ${salio}
+    <div class="card flat" style="background:var(--surface-2);margin-top:6px">
+      <b>🧮 Reparto</b>
+      <table class="tabla-exp">
+        <tr><td class="muted">Remate</td><td>${mxn(o.monto_final)}</td></tr>
+        <tr><td class="muted">Comisión${o.monto_final
+          ? ` (${(o.comision / o.monto_final * 100).toFixed(1).replace(/\.0$/, "")} %)` : ""}</td>
+          <td>− ${mxn(o.comision)}</td></tr>
+        <tr><td class="muted">Al vendedor</td><td><b>${mxn(o.payout_vendedor)}</b></td></tr>
+        <tr><td class="muted">Corte moderación / tienda</td><td>${mxn(o.com_moderador)} / ${mxn(o.com_tienda)}</td></tr>
+        ${o.codigo_recoleccion ? `<tr><td class="muted">Código de recolección</td><td><code>${esc(o.codigo_recoleccion)}</code></td></tr>` : ""}
+        ${o.entregada_at ? `<tr><td class="muted">Entregada</td><td>${fecha(o.entregada_at)}</td></tr>` : ""}
+        ${o.motivo ? `<tr><td class="muted">Motivo</td><td>${esc(o.motivo)}</td></tr>` : ""}
+      </table>
+      ${o.notas ? `<p class="muted" style="font-size:.85rem;white-space:pre-wrap">📝 ${esc(o.notas)}</p>` : ""}
+    </div>
+    <details style="margin-top:8px">
+      <summary class="muted" style="cursor:pointer">🕵️ Línea de tiempo completa (${o.linea.length} eventos)</summary>
+      <div class="card flat" style="background:var(--surface-2);margin-top:6px">
+        ${o.linea.map((ev) => `<div style="padding:5px 0;border-bottom:1px solid var(--line);font-size:.83rem">
+          <div class="row" style="gap:8px">
+            <small class="muted" style="min-width:92px">${fecha(ev.fecha)}</small>
+            <span>${EV_LABEL[ev.tipo] || esc(ev.tipo)}</span>
+            <small style="margin-left:auto">${expQuien(ev.actor)}</small>
+          </div>
+          ${Object.keys(ev.data || {}).length
+            ? `<small class="muted" style="word-break:break-word">${esc(JSON.stringify(ev.data))}</small>` : ""}
+        </div>`).join("")}
+      </div>
+    </details>
+  </div>`;
+}
+
+// El papel que se guarda cuando hay un reclamo: una fila por movimiento de
+// dinero, con de quién a quién y quién lo marcó.
+function exportarExpediente() {
+  if (!EXP) return;
+  const s = EXP.subasta;
+  const filas = [["fecha", "direccion", "subasta", "carta", "concepto", "de", "cel_de", "para", "cel_para",
+    "cuenta_destino", "monto", "metodo", "referencia_evidencia", "quien_lo_marco", "nota"]];
+  for (const o of EXP.ordenes) {
+    if (o.cobro) {
+      filas.push([o.cobro.fecha, "ENTRO", `#${s.numero}`, s.titulo, "Pago del comprador",
+        o.comprador?.alias || "", o.comprador?.phone || "",
+        EXP.zona?.tienda || "la tienda", "", EXP.zona?.clabe_pago || "",
+        o.cobro.monto_recibido, o.cobro.metodo, o.cobro.referencia || "",
+        o.cobro.quien?.sistema ? "automatico" : (o.cobro.quien?.alias || ""),
+        (o.cobro.nota || "") + (o.cobro.deshecho_despues ? " [deshecho despues]" : "")]);
+    }
+    for (const p of o.salidas || []) {
+      // La columna `monto` solo lleva dinero que SALIÓ de verdad. Un payout
+      // anulado y su reemplazo pagado (garantías, deshacer entrega) son dos
+      // renglones del mismo importe: quien abra la hoja en Excel y sume la
+      // columna —que es exactamente lo que se hace en un reclamo— vería salir
+      // el doble. Los no pagados se quedan en la hoja como constancia, con
+      // monto 0 y la dirección diciendo que NO salieron.
+      const salioDeVerdad = p.status === "pagado";
+      filas.push([p.pagado_at || "", salioDeVerdad ? "SALIO" : `NO SALIO (${p.status})`,
+        `#${s.numero}`, s.titulo, `Payout ${p.tipo} (${p.status})`,
+        EXP.zona?.tienda || "la tienda", "",
+        p.beneficiario?.alias || "", p.beneficiario?.phone || "",
+        p.clabe_destino || p.beneficiario?.clabe || "",
+        salioDeVerdad ? p.monto : 0, p.via || "", p.evidencia || "",
+        p.quien?.sistema ? "automatico" : (p.quien?.alias || ""),
+        (p.pagador ? `cubierta por ${p.pagador} ${p.pagador_detalle || ""}` : "") +
+          (salioDeVerdad ? "" : ` [importe real: ${p.monto} — no se pago]`)]);
+    }
+  }
+  descargar(`expediente-${s.numero}.csv`, csv(filas));
+}
+
+// ---- Recordatorio manual 📣 ----
+// El cron avisa UNA vez por marca; esto es para insistir a mano. El root
+// elige si sale del bot (encola en el servidor) o de su propio WhatsApp
+// (wa.me); al moderador siempre se le abre wa.me desde su teléfono, porque
+// el número oficial es del root. El texto lo arma el SERVIDOR en ambos
+// casos: es el mismo del cron, con la tienda y el plazo reales — armarlo
+// aquí a mano ya nos habría dado dos versiones del mismo mensaje.
+let recOrden = null; // la orden del diálogo 📣 abierto
+
+function recordarOrden(o) {
+  if (!esRoot()) { abrirChatRecordatorio(o); return; }
+  const esCarton = o.status === "esperando_carton";
+  const dest = esCarton ? o.expand?.vendedor : o.expand?.comprador;
+  recOrden = o;
+  document.getElementById("rec-titulo").textContent = esCarton ? "📣 Recordar el cartón" : "📣 Recordar el pago";
+  document.getElementById("rec-sub").textContent =
+    `Para ${dest?.alias || "?"} (${dest?.phone || "sin teléfono"}). ¿Desde dónde sale el mensaje?`;
+  document.getElementById("dlg-record").showModal();
+}
+
+async function recordarDesdeApp() {
+  document.getElementById("dlg-record").close();
+  try {
+    const r = await api(`/api/x/mod/ordenes/${recOrden.id}/recordatorio`, { modo: "app" });
+    toast(r.con_plantilla ? "Recordatorio encolado (va con plantilla) ✓"
+      : "Encolado como TEXTO LIBRE: solo llega si esa persona escribió al bot en las últimas 24 h");
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+function recordarDesdeMiTelefono() {
+  document.getElementById("dlg-record").close();
+  abrirChatRecordatorio(recOrden);
+}
+
+async function abrirChatRecordatorio(o) {
+  // La pestaña se abre ANTES del await: tras un fetch el navegador ya no lo
+  // trata como gesto del usuario y el bloqueador de popups se la comería.
+  const w = window.open("", "_blank");
+  try {
+    const r = await api(`/api/x/mod/ordenes/${o.id}/recordatorio`, { modo: "link" });
+    const url = waMe(r.phone, r.texto);
+    // Con popups bloqueados w llega null; en la misma pestaña el botón de
+    // atrás regresa al panel. Peor sería el error crudo que salía antes.
+    if (w) { w.location = url; } else { location.href = url; }
+  } catch (err) { if (w) w.close(); toast(errMsg(err), true); }
+}
+
+// Visor de la caja negra (audit "Después" 37 / §4.2): la secuencia completa de
+// una orden o subasta a un clic, para resolver controversias sin salir al admin
+const EV_LABEL = {
+  puja: "💰 Puja", puja_anulada: "🚫 Puja anulada", subasta_enviada: "📤 Enviada",
+  subasta_aprobada: "✅ Aprobada", subasta_rechazada: "↩️ Regresada", subasta_cancelada: "🛑 Subasta cancelada",
+  subasta_relistada: "🔁 Re-listada", cierre_con_ganador: "🏁 Cierre con ganador", cierre_sin_pujas: "🏁 Cierre sin pujas",
+  orden_creada: "🧾 Orden creada", carton_recibido: "📦 Cartón recibido", pago_confirmado: "💵 Pago confirmado",
+  entregada: "🤝 Entregada", entregada_por_resguardo: "📥 Entregada (resguardo)", impago: "🚫 Impago",
+  prorroga_otorgada: "🕐 Prórroga", prorroga_auto: "🕐 Prórroga automática", prorroga_solicitada: "🙋 Prórroga solicitada",
+  garantia_elegida: "🛡️ Garantía elegida", payout_pagado: "✅ Payout pagado", payout_anulado: "✕ Payout anulado",
+  disputa_abierta: "⚖️ Disputa abierta", disputa_resuelta: "⚖️ Disputa resuelta",
+  deshacer_pago: "↩︎ Deshacer pago", deshacer_carton: "↩︎ Deshacer cartón", deshacer_entrega: "↩︎ Deshacer entrega",
+  ganador_cancelo_mismo_dia: "🙅 Ganador canceló", segunda_oportunidad_aceptada: "🥈 2.ª oportunidad aceptada",
+  reembolso_iniciado: "↩️ Reembolso", reglas_aceptadas: "📜 Aceptó reglas", usuario_registrado: "👤 Registro", login: "🔑 Login",
+  recordatorio_manual: "📣 Recordatorio manual",
+};
+async function verEventos(campo, id) {
+  const cont = document.getElementById(`ev-${campo}-${id}`);
+  if (!cont) return;
+  if (cont.dataset.abierto) { cont.innerHTML = ""; cont.dataset.abierto = ""; return; }
+  cont.dataset.abierto = "1";
+  cont.innerHTML = `<p class="muted">Cargando…</p>`;
+  try {
+    // La colección de eventos es root-only (ahí va la caja negra de TODAS las
+    // zonas); esta ruta devuelve solo los de este recurso y valida la zona.
+    const evs = (await api(`/api/x/mod/eventos?${campo === "order" ? "order" : "auction"}=${id}`)).eventos || [];
+    cont.innerHTML = `<div class="card flat" style="margin-top:8px;background:var(--surface-2)">` +
+      (evs.map((ev) => `<div class="row" style="gap:8px;padding:4px 0;border-bottom:1px solid var(--line);font-size:.82rem">
+        <small class="muted" style="min-width:92px">${fecha(ev.created)}</small>
+        <span>${EV_LABEL[ev.tipo] || esc(ev.tipo)}</span>
+        <small class="muted" style="margin-left:auto;word-break:break-word;max-width:60%"
+          title="${ev.data ? esc(JSON.stringify(ev.data)) : ""}">${ev.data ? esc(JSON.stringify(ev.data)) : ""}</small>
+      </div>`).join("") || '<span class="muted">Sin eventos.</span>') + `</div>`;
+  } catch (err) {
+    cont.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`;
+  }
+}
+
+async function cargarOrdenes() {
+  const cont = document.getElementById("tab-ordenes");
+  // Casi todos los botones de una orden terminan llamando aquí, y esto
+  // reescribe la pestaña entera. Sin guardar lo tecleado, confirmar el pago de
+  // un resultado de búsqueda borraba la búsqueda: para tocar la segunda orden
+  // de la misma persona había que volver a filtrar desde cero. Se guardan los
+  // valores y al final se repite la búsqueda.
+  const guardado = {};
+  for (const id of CAMPOS_FILTRO_ORD.concat(["f-o-orden"])) {
+    const el = document.getElementById(id);
+    if (el) guardado[id] = el.value;
+  }
+  const [abiertas, cobros] = await Promise.all([
+    pb.collection("orders").getFullList({
+      filter: GRUPOS_ORDEN.map(([s]) => `status = '${s}'`).join(" || "),
+      sort: "created",
+      expand: "auction,comprador,vendedor",
+    }),
+    api("/api/x/mod/cobros").catch(() => ({ cobros: {} })),
+  ]);
+  COBROS = cobros.cobros || {};
+
+  let html = "";
+  for (const [st, titulo] of GRUPOS_ORDEN) {
+    const grupo = abiertas.filter((o) => o.status === st);
+    if (!grupo.length) continue;
+    html += `<h2 style="margin-top:16px">${titulo} <span class="badge">${grupo.length}</span></h2>` +
+      grupo.map(cardOrden).join("");
+  }
+  html = (html || `<div class="empty"><div class="big">🌵</div>No hay órdenes abiertas.</div>`) + `
+  <div class="card">
+    <h2>🔎 Buscar órdenes / historial</h2>
+    <small class="muted">Todo el pasado incluido: entregadas, canceladas y reembolsadas — sin salir al admin.</small>
+    <div class="filtros">
+      <input type="search" id="f-o-q" placeholder="🔎 #número, carta, alias, teléfono, código o $precio" autocomplete="off">
+      <select id="f-o-estado">
+        <option value="">Cualquier estado</option>
+        <option value="__abiertas">— Solo las abiertas —</option>
+        <option value="__cerradas">— Solo las cerradas —</option>
+        ${Object.keys(STATUS_ORDEN).map((st) => `<option value="${st}">${STATUS_ORDEN[st][0]}</option>`).join("")}
+      </select>
+      <select id="f-o-cobro">
+        <option value="">Cobro: como sea</option>
+        <option value="efectivo">💵 En efectivo</option>
+        <option value="spei">🏦 Por SPEI</option>
+        <option value="__sin">Todavía sin cobrar</option>
+      </select>
+      <select id="f-o-tipo">
+        <option value="">Cualquier tipo</option>
+        <option value="normal">Normal</option>
+        <option value="segunda_oportunidad">2.ª oportunidad</option>
+      </select>
+      <label class="fecha-lbl">desde <input type="date" id="f-o-desde"></label>
+      <label class="fecha-lbl">hasta <input type="date" id="f-o-hasta"></label>
+      <input type="text" id="f-o-min" placeholder="$ desde" inputmode="decimal" autocomplete="off">
+      <input type="text" id="f-o-max" placeholder="$ hasta" inputmode="decimal" autocomplete="off">
+      <select id="f-o-orden">
+        <option value="-created">Recientes primero</option>
+        <option value="created">Las más antiguas</option>
+        <option value="-monto_final">Remate más alto</option>
+        <option value="monto_final">Remate más bajo</option>
+      </select>
+      <button class="btn sm" id="btn-ord-buscar">Buscar</button>
+      <button class="btn sm sec" id="btn-ord-limpiar" hidden>✕ Limpiar</button>
+    </div>
+    <p class="hint" id="ord-cuenta" hidden></p>
+    <div id="ord-res"></div>
+  </div>`;
+  cont.innerHTML = html;
+
+  document.getElementById("btn-ord-buscar").onclick = () => buscarOrdenes();
+  document.getElementById("btn-ord-limpiar").onclick = limpiarFiltroOrdenes;
+  document.getElementById("f-o-q").addEventListener("keydown", (ev) => { if (ev.key === "Enter") buscarOrdenes(); });
+  // Los desplegables buscan solos: obligar a picar "Buscar" después de elegir
+  // un estado se siente roto (la lista de abajo sigue mostrando lo anterior).
+  for (const id of ["f-o-estado", "f-o-cobro", "f-o-tipo", "f-o-desde", "f-o-hasta",
+    "f-o-min", "f-o-max", "f-o-orden"]) {
+    document.getElementById(id).addEventListener("change", () => buscarOrdenes());
+  }
+
+  let habia = false;
+  for (const id of Object.keys(guardado)) {
+    const el = document.getElementById(id);
+    if (!el || !guardado[id]) continue;
+    el.value = guardado[id];
+    if (id !== "f-o-orden") habia = true;
+  }
+  if (habia) buscarOrdenes();
+}
+
+const ESTADOS_TERMINALES = ["entregada", "entregada_por_resguardo", "reembolsada", "cancelada",
+  "cancelada_por_vendedor", "cerrada_sin_venta", "impago_garantia"];
+const ESTADOS_ABIERTOS = GRUPOS_ORDEN.map(([st]) => st);
+
+// Tope de lo que se trae para buscar. Cabe de sobra el histórico de la
+// comunidad, pero si algún día no cupiera, el buscador lo DICE en vez de
+// recortar callado: una orden que no aparece se lee como "no existe", y con
+// eso se le contesta mal a alguien que está reclamando su dinero.
+const TOPE_ORDENES = 500;
+
+const CAMPOS_FILTRO_ORD = ["f-o-q", "f-o-estado", "f-o-cobro", "f-o-tipo",
+  "f-o-desde", "f-o-hasta", "f-o-min", "f-o-max"];
+
+function ordVal(id) {
+  const el = document.getElementById(id);
+  return el ? el.value.trim() : "";
+}
+function hayFiltroOrdenes() { return CAMPOS_FILTRO_ORD.some((id) => !!ordVal(id)); }
+
+function limpiarFiltroOrdenes() {
+  for (const id of CAMPOS_FILTRO_ORD) {
+    const el = document.getElementById(id);
+    if (el) el.value = "";
+  }
+  const orden = document.getElementById("f-o-orden");
+  if (orden) orden.value = "-created";
+  buscarOrdenes();
+}
+
+// Lo que el servidor puede resolver, lo resuelve el servidor. El texto NO: casa
+// contra alias, teléfono y título de la carta, que viven en OTRAS colecciones,
+// y filtrar por relación (`comprador.alias ~ …`) devuelve CERO en silencio
+// cuando la regla de `users` no deja listar — pasó ya con el filtro de
+// vendedor en la portada. Un buscador que miente es peor que uno lento.
+function filtroOrdenes() {
+  const partes = [];
+  const params = {};
+  const est = ordVal("f-o-estado"), cobro = ordVal("f-o-cobro"), tipo = ordVal("f-o-tipo");
+  const desde = ordVal("f-o-desde"), hasta = ordVal("f-o-hasta");
+  const min = numFiltro(ordVal("f-o-min")), max = numFiltro(ordVal("f-o-max"));
+
+  const lista = est === "__abiertas" ? ESTADOS_ABIERTOS
+    : est === "__cerradas" ? ESTADOS_TERMINALES
+    : est ? [est] : null;
+  if (lista) {
+    partes.push("(" + lista.map((st, i) => { params["e" + i] = st; return `status = {:e${i}}`; }).join(" || ") + ")");
+  }
+
+  if (cobro === "__sin") partes.push("metodo = ''");
+  else if (cobro) { partes.push("metodo = {:m}"); params.m = cobro; }
+
+  // `tipo` es required desde la migración inicial (valores normal /
+  // segunda_oportunidad), así que no hay filas con el campo vacío que rescatar.
+  if (tipo) { partes.push("tipo = {:t}"); params.t = tipo; }
+
+  // Fechas con ESPACIO y no con "T" (HANDOFF §5): PocketBase las guarda así y
+  // el filtro compara como texto. Y el corte va a la medianoche de CUERNAVACA,
+  // no a la de UTC: ver desdeDiaMX/hastaDiaMX en app.js — con el corte en UTC,
+  // las órdenes de la noche (o sea casi todas, porque de noche cierran las
+  // subastas) caían en el día siguiente del que muestra la pantalla.
+  if (desde) { partes.push("created >= {:desde}"); params.desde = desdeDiaMX(desde); }
+  if (hasta) { partes.push("created <= {:hasta}"); params.hasta = hastaDiaMX(hasta); }
+  if (Number.isFinite(min)) { partes.push("monto_final >= {:min}"); params.min = min; }
+  if (Number.isFinite(max)) { partes.push("monto_final <= {:max}"); params.max = max; }
+
+  return partes.length ? pb.filter(partes.join(" && "), params) : "";
+}
+
+async function buscarOrdenes() {
+  const res = document.getElementById("ord-res");
+  const cuenta = document.getElementById("ord-cuenta");
+  const btnLimpiar = document.getElementById("btn-ord-limpiar");
+  if (!res) return;
+
+  const hay = hayFiltroOrdenes();
+  if (btnLimpiar) btnLimpiar.hidden = !hay;
+  // Sin nada puesto no se vuelca el archivo entero: arriba ya están las
+  // abiertas, y una lista de todo lo demás no responde ninguna pregunta.
+  if (!hay) { res.innerHTML = ""; if (cuenta) cuenta.hidden = true; return; }
+
+  const term = ordVal("f-o-q").toLowerCase();
+  res.innerHTML = `<p class="muted">Buscando…</p>`;
+  try {
+    const pag = await pb.collection("orders").getList(1, TOPE_ORDENES, {
+      filter: filtroOrdenes(),
+      sort: ordVal("f-o-orden") || "-created",
+      expand: "auction,comprador,vendedor",
+    });
+    let items = pag.items;
+    if (term) {
+      // Un solo campo para todo: "#12" o "12" es el número de subasta, "$230"
+      // (o el mismo 230) es el precio exacto, 4+ dígitos buscan en teléfonos
+      // y códigos de recolección, y el texto va contra carta y alias. Que un
+      // término numérico coincida por varias vías es a propósito: mejor un
+      // resultado de más que explicar sintaxis.
+      const num = parseInt(term.replace(/[#$]/g, ""), 10);
+      const dig = term.replace(/\D/g, "");
+      items = items.filter((o) => {
+        const a = o.expand?.auction, c = o.expand?.comprador, v = o.expand?.vendedor;
+        if (Number.isFinite(num) && a && a.numero === num) return true;
+        if (Number.isFinite(num) && o.monto_final === num) return true;
+        if (dig.length >= 4 && (
+          (c && (c.phone || "").includes(dig)) || (v && (v.phone || "").includes(dig)) ||
+          (o.codigo_recoleccion || "").includes(dig))) return true;
+        return (a && (a.titulo || "").toLowerCase().includes(term)) ||
+          (c && (c.alias || "").toLowerCase().includes(term)) ||
+          (v && (v.alias || "").toLowerCase().includes(term));
+      });
+    }
+    res.innerHTML = items.map(cardOrden).join("") ||
+      `<p class="muted">Ninguna orden casa con eso.</p>`;
+    if (cuenta) {
+      cuenta.hidden = false;
+      // El aviso nombra el criterio REAL del recorte. Decir "las más recientes"
+      // cuando se ordenó por monto es peor que no avisar: manda a acotar por
+      // fecha, que con ese orden no acerca al resto.
+      const CRITERIO = {
+        "-created": "más recientes", "created": "más antiguas",
+        "-monto_final": "de mayor remate", "monto_final": "de menor remate",
+      };
+      const orden = ordVal("f-o-orden") || "-created";
+      cuenta.textContent = `${items.length} orden${items.length === 1 ? "" : "es"}` +
+        (pag.totalItems > TOPE_ORDENES
+          ? ` · ojo: de ${pag.totalItems} que casan, solo se revisaron las ${TOPE_ORDENES} ${CRITERIO[orden] || "primeras"}. Acota con los filtros para alcanzar el resto.`
+          : "");
+    }
+  } catch (err) {
+    res.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`;
+    if (cuenta) cuenta.hidden = true;
+  }
+}
+
+async function opSimple(id, op) {
+  try { await api(`/api/x/mod/ordenes/${id}/${op}`, {}); toast("Listo ✓"); cargarOrdenes(); }
+  catch (err) { toast(errMsg(err), true); }
+}
+async function confirmarPago(id, metodo) {
+  if (!confirm(metodo === "spei" ? "¿Viste el depósito reflejado en el banco?" : "¿Recibiste el efectivo en el Red Rabbit?")) return;
+  // §10 "monto SPEI distinto al exacto": queda registrado en la orden y en events.
+  // El monto se pregunta en AMBOS métodos: antes solo en SPEI, y en efectivo
+  // —que es donde de verdad se cuentan billetes— no constaba nunca cuánto se
+  // recibió. Vacío sigue queriendo decir "el exacto".
+  let monto_recibido = 0, nota = "", referencia = "";
+  const v = prompt("Si el monto recibido DIFIERE del exacto, escríbelo aquí (vacío = exacto):", "");
+  if (v === null) return;
+  if (v.trim()) {
+    // Quitar TODO lo que no fuera dígito convertía "1,250.50" en 125050:
+    // un sobrepago de 100× asentado en el único lugar donde consta cuánto
+    // entró de verdad, y de ahí al CSV y a la caja negra sin una alerta.
+    const n = Number(v.replace(/[^0-9.]/g, ""));
+    if (!Number.isFinite(n) || n <= 0) {
+      toast("Monto inválido; escríbelo como 1250 o 1250.50.", true);
+      return;
+    }
+    monto_recibido = Math.round(n);
+    nota = prompt("Nota del ajuste (p. ej. 'diferencia por soporte'):") || "";
+  }
+  if (metodo === "spei") {
+    // La clave de rastreo era el único movimiento de dinero sin evidencia: con
+    // ella, el expediente se puede cotejar contra el estado de cuenta.
+    referencia = prompt("Clave de rastreo o referencia del SPEI (opcional, queda en el expediente):") || "";
+  }
+  try {
+    const r = await api(`/api/x/mod/ordenes/${id}/pago-confirmado`, { metodo, monto_recibido, nota, referencia });
+    toast(`Pagada ✓ — código ${r.codigo} enviado al comprador`);
+    cargarOrdenes();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function deshacer(id, op) {
+  let motivo = "";
+  if (op === "deshacer-pago") {
+    motivo = prompt("Motivo de la corrección (el comprador recibe aviso de código anulado):");
+    if (motivo === null) return;
+  } else if (!confirm("¿Revertir este paso? Queda asentado en la caja negra.")) {
+    return;
+  }
+  try {
+    await api(`/api/x/mod/ordenes/${id}/${op}`, { motivo });
+    toast("Revertido ✓");
+    cargarOrdenes();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function resolverImpago(id, opcion) {
+  const msg = opcion === "garantia"
+    ? "Registrar la GARANTÍA en nombre del vendedor (impago que dejó colgado). ¿Continuar?"
+    : "Cancelar la transacción para que el cartón quede re-subastable. ¿Continuar?";
+  if (!confirm(msg)) return;
+  try {
+    const r = await api(`/api/x/ordenes/${id}/${opcion === "garantia" ? "elegir-garantia" : "elegir-cancelar"}`, {});
+    toast(opcion === "garantia" ? `Garantía registrada: ${mxn(r.monto)} ✓` : "Cancelada; re-subastable ✓");
+    cargarOrdenes();
+  } catch (err) { toast(errMsg(err), true); }
+}
+async function prorroga(id) {
+  if (!confirm("+7 días (máx. 14 desde la recepción del cartón). ¿Aplicar?")) return;
+  try {
+    const r = await api(`/api/x/mod/ordenes/${id}/prorroga`, {});
+    toast(`Prórroga aplicada: nuevo límite ${fecha(r.pay_deadline)} ✓`);
+    cargarOrdenes();
+  } catch (err) { toast(errMsg(err), true); }
+}
+async function cancelarOrden(id) {
+  const motivo = prompt("Motivo de la cancelación (se registra y se avisa):");
+  if (!motivo) return;
+  try { await api(`/api/x/mod/ordenes/${id}/cancelar`, { motivo }); toast("Cancelada ✓"); cargarOrdenes(); }
+  catch (err) { toast(errMsg(err), true); }
+}
+async function resolverDisputa(id, resultado) {
+  const nota = prompt(resultado === "entregar" ? "Nota (opcional):" : "Motivo del reclamo procedente:") || "";
+  if (resultado === "reembolsar" && !nota) return;
+  try { await api(`/api/x/mod/ordenes/${id}/resolver-disputa`, { resultado, nota }); toast("Resuelta ✓"); cargarOrdenes(); }
+  catch (err) { toast(errMsg(err), true); }
+}
+
+// ================= ENTREGA =================
+
+function irEntrega(codigo) {
+  document.querySelector('[data-tab="entrega"]').click();
+  setTimeout(() => {
+    document.getElementById("codigo-input").value = codigo;
+    buscarCodigo();
+  }, 60);
+}
+
+function pintarEntrega() {
+  document.getElementById("tab-entrega").innerHTML = `
+  <div class="card">
+    <h2>Entrega por código (regla 10)</h2>
+    <div class="row">
+      <input type="text" id="codigo-input" inputmode="numeric" maxlength="6" placeholder="Código de 6 dígitos"
+        style="flex:1;letter-spacing:.3em;font-size:1.3rem;text-align:center">
+      <button class="btn" id="btn-buscar">Buscar</button>
+    </div>
+    <div class="btnrow"><button class="btn sm sec" id="btn-scan" hidden>📷 Escanear QR</button></div>
+    <div id="scan-zona" hidden><video id="scanner" playsinline></video></div>
+  </div>
+  <div id="entrega-res"></div>`;
+
+  document.getElementById("btn-buscar").onclick = buscarCodigo;
+  document.getElementById("codigo-input").addEventListener("keydown", (e) => { if (e.key === "Enter") buscarCodigo(); });
+
+  if ("BarcodeDetector" in window) {
+    const b = document.getElementById("btn-scan");
+    b.hidden = false;
+    b.onclick = escanear;
+  }
+}
+
+let _scanStream = null;
+function pararCamara() {
+  if (_scanStream) {
+    _scanStream.getTracks().forEach((t) => t.stop());
+    _scanStream = null;
+  }
+  const zona = document.getElementById("scan-zona");
+  if (zona) zona.hidden = true;
+}
+
+async function escanear() {
+  const zona = document.getElementById("scan-zona");
+  const video = document.getElementById("scanner");
+  zona.hidden = false;
+  try {
+    _scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    video.srcObject = _scanStream;
+    await video.play();
+    const det = new BarcodeDetector({ formats: ["qr_code"] });
+    const loop = async () => {
+      if (!_scanStream || zona.hidden) { pararCamara(); return; }
+      try {
+        const codes = await det.detect(video);
+        if (codes.length) {
+          const code = codes[0].rawValue.replace(/\D/g, "").slice(0, 6);
+          document.getElementById("codigo-input").value = code;
+          pararCamara();
+          buscarCodigo();
+          return;
+        }
+      } catch (_) {}
+      requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (err) {
+    pararCamara();
+    toast("No se pudo abrir la cámara: " + err.message, true);
+  }
+}
+
+async function buscarCodigo() {
+  const codigo = document.getElementById("codigo-input").value.replace(/\D/g, "");
+  if (codigo.length !== 6) { toast("Código de 6 dígitos.", true); return; }
+  const res = document.getElementById("entrega-res");
+  res.innerHTML = `<div class="empty">Buscando…</div>`;
+  try {
+    const r = await api(`/api/x/mod/entrega/${codigo}`);
+    // agrupada por comprador (§3.6): todas sus órdenes pagadas en una visita
+    res.innerHTML = `
+    <div class="card flat" style="background:var(--info-soft)">
+      👤 ${ligaUsuario(r.comprador)} · <a href="${waMe(r.comprador.phone)}">${esc(r.comprador.phone)}</a>
+      — ${r.ordenes.length} orden(es) lista(s). Entrega todo en una visita.
+    </div>` +
+    r.ordenes.map((o) => `
+      <div class="card ${o.escaneada ? "" : "flat"}">
+        <div class="row">
+          ${o.fotos?.[0] ? `<img class="foto-mini" src="/api/files/auctions/${o.auction_id}/${o.fotos[0]}?thumb=300x300">` : ""}
+          <div style="flex:1">
+            <span class="num-chip">${numFmt(o.numero)}</span> <b>${esc(o.titulo)}</b> <span class="badge">${esc(o.estado_carta)}</span><br>
+            ${mxn(o.monto_final)} · ${o.metodo || ""} · código <b>${esc(o.codigo)}</b>
+            ${o.status === "en_disputa" ? '<span class="badge rojo">EN DISPUTA</span>' : ""}
+          </div>
+        </div>
+        ${o.status === "pagada" ? `<div class="btnrow">
+          ${accion("✅ Entregado (inspección OK)", () => entregarOrden(o.id, codigo))}
+          ${accion("⚖️ Disputa de condición", () => abrirDisputa(o.id, codigo), "warn")}
+        </div>` : `<p class="muted">La resuelve moderación en Órdenes → En disputa.</p>`}
+      </div>`).join("");
+  } catch (err) {
+    res.innerHTML = `<div class="empty"><div class="big">🤔</div>${esc(errMsg(err))}</div>`;
+  }
+}
+
+async function entregarOrden(id, codigo) {
+  if (!confirm("¿El comprador inspeccionó y se lleva su cartón? Esto libera el payout del vendedor.")) return;
+  try {
+    await api(`/api/x/mod/ordenes/${id}/entregado`, {});
+    toast("Entregada ✓ — payout del vendedor liberado");
+    buscarCodigo();
+  } catch (err) { toast(errMsg(err), true); }
+}
+async function abrirDisputa(id, codigo) {
+  const nota = prompt("¿Qué difiere de lo publicado? (se congela la orden y la resuelves tú):");
+  if (!nota) return;
+  try {
+    await api(`/api/x/mod/ordenes/${id}/disputa`, { nota });
+    toast("Orden congelada en disputa ✓");
+    buscarCodigo();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// ================= PAGOS Y LIBRO =================
+
+let garantiaPayoutId = null;
+let garantiaEsGarantia = false;
+
+function abrirDialogoPayout(p) {
+  garantiaPayoutId = p.id;
+  garantiaEsGarantia = p.tipo === "garantia";
+  document.getElementById("g-row-pagador").style.display = garantiaEsGarantia ? "" : "none";
+  document.getElementById("g-titulo").textContent = garantiaEsGarantia ? "Marcar garantía pagada" : "Marcar payout pagado";
+  document.getElementById("g-sub").textContent = garantiaEsGarantia
+    ? "El cartón pasa a quien la cubre (regla 12); queda registrado."
+    : "La vía queda en el libro para conciliar banco y caja.";
+  document.getElementById("dlg-garantia").showModal();
+}
+
+// --- CSV (Fase 2 §13): libro de payouts y liquidación tienda–moderador ---
+
+function csvCelda(v) {
+  const s = String(v ?? "");
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function csv(filas) {
+  return "\uFEFF" + filas.map((f) => f.map(csvCelda).join(",")).join("\r\n");
+}
+function descargar(nombre, contenido) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([contenido], { type: "text/csv;charset=utf-8" }));
+  a.download = nombre;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function payoutsCompletos() {
+  return pb.collection("payouts").getFullList({
+    sort: "-created",
+    expand: "beneficiario,order,order.auction",
+  });
+}
+function filaPayout(p) {
+  const b = p.expand?.beneficiario;
+  const o = p.expand?.order;
+  const a = o?.expand?.auction;
+  return [
+    fecha(p.created), p.tipo, p.status,
+    b?.alias || "", b?.phone || "",
+    p.monto, p.com_moderador || 0, p.com_tienda || 0,
+    p.pagador || "", p.pagador_detalle || "", p.evidencia || "",
+    p.pagado_at ? fecha(p.pagado_at) : "",
+    a ? numFmt(a.numero) : "", a?.titulo || "", o?.monto_final || "",
+  ];
+}
+const CSV_CABECERA = ["fecha", "tipo", "estatus", "beneficiario", "telefono", "monto",
+  "corte_moderador", "corte_tienda", "pagador_garantia", "detalle_pagador", "evidencia",
+  "pagado_el", "subasta", "titulo", "remate"];
+
+async function exportarLibro() {
+  const todos = await payoutsCompletos();
+  descargar(`libro-payouts-${new Date().toISOString().slice(0, 10)}.csv`,
+    csv([CSV_CABECERA, ...todos.map(filaPayout)]));
+  toast(`Libro exportado: ${todos.length} payouts ✓`);
+}
+
+// Evidencia fiscal completa (§7): también el lado de ENTRADA del dinero
+async function exportarOrdenes() {
+  const todas = await pb.collection("orders").getFullList({ sort: "-created", expand: "auction,comprador,vendedor" });
+  const filas = todas.map((o) => {
+    const a = o.expand?.auction;
+    return [fecha(o.created), a ? numFmt(a.numero) : "", a?.titulo || "", o.status, o.tipo,
+      o.expand?.comprador?.alias || "", o.expand?.vendedor?.alias || "",
+      o.monto_final, o.comision, o.payout_vendedor, o.metodo || "",
+      o.pagada_at ? fecha(o.pagada_at) : "", o.entregada_at ? fecha(o.entregada_at) : "",
+      (o.notas || "").replace(/\n/g, " | ")];
+  });
+  descargar(`ordenes-${new Date().toISOString().slice(0, 10)}.csv`,
+    csv([["fecha", "subasta", "titulo", "estatus", "tipo", "comprador", "vendedor", "monto",
+      "comision", "payout", "metodo", "pagada_el", "entregada_el", "notas"], ...filas]));
+  toast(`Órdenes exportadas: ${todas.length} ✓`);
+}
+
+async function exportarEventos() {
+  const evs = (await pb.collection("events").getList(1, 5000, { sort: "-created" })).items;
+  const filas = evs.map((ev) => [fecha(ev.created), ev.tipo, ev.auction || "", ev.order || "",
+    ev.user || "", ev.actor || "", JSON.stringify(ev.data || {})]);
+  descargar(`eventos-${new Date().toISOString().slice(0, 10)}.csv`,
+    csv([["fecha", "tipo", "subasta_id", "orden_id", "usuario", "actor", "datos"], ...filas]));
+  toast(`Caja negra exportada: ${evs.length} eventos ✓`);
+}
+
+// Liquidación tienda–moderador de un mes (corte 5/3 sobre ventas PAGADAS)
+function mesMX(iso) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" })
+    .format(parseDT(iso)).slice(0, 7);
+}
+async function calcularLiquidacion() {
+  const mes = document.getElementById("liq-mes").value; // "2026-07"
+  if (!mes) return;
+  const todos = await payoutsCompletos();
+  const delMes = todos.filter((p) => p.tipo === "venta" && p.status === "pagado" && p.pagado_at && mesMX(p.pagado_at) === mes);
+  const sMod = delMes.reduce((s, p) => s + (p.com_moderador || 0), 0);
+  const sTienda = delMes.reduce((s, p) => s + (p.com_tienda || 0), 0);
+  document.getElementById("liq-res").innerHTML = delMes.length
+    ? `<div class="row" style="align-items:stretch;margin-top:8px">
+        <div class="tile">Ventas liquidadas<b>${delMes.length}</b></div>
+        <div class="tile">Moderador (5 %)<b>${mxn(Math.round(sMod * 100) / 100)}</b></div>
+        <div class="tile">Tienda (3 %)<b>${mxn(Math.round(sTienda * 100) / 100)}</b></div>
+      </div>
+      <div class="btnrow">${accion("⬇️ Detalle CSV del mes", () => {
+        descargar(`liquidacion-${mes}.csv`, csv([CSV_CABECERA, ...delMes.map(filaPayout)]));
+      }, "sec")}</div>`
+    : `<p class="muted">Sin ventas pagadas en ${mes}.</p>`;
+}
+
+async function cargarPagos() {
+  const cont = document.getElementById("tab-pagos");
+  const [libro, pendientes] = await Promise.all([
+    api("/api/x/mod/libro"),
+    pb.collection("payouts").getFullList({ filter: "status = 'pendiente'", sort: "created", expand: "beneficiario,order" }),
+  ]);
+
+  // El desglose por método viene en `libro.cortes`; si la base todavía no
+  // corrió la migración se cae a los totales de siempre en vez de pintar NaN.
+  const ct = libro.cortes;
+  const corteTile = (titulo, parte, viejoAcum, viejoPend) => parte
+    ? `<div class="tile">${titulo}<b>${mxn(parte.cobrado.total)}</b><small class="muted">
+        🏦 ${mxn(parte.cobrado.spei)} SPEI · 💵 ${mxn(parte.cobrado.efectivo)} efectivo<br>
+        + ${mxn(parte.por_liberar.total)} por liberar</small></div>`
+    : `<div class="tile">${titulo}<b>${mxn(viejoAcum)}</b><small class="muted">+ ${mxn(viejoPend)} por liberar</small></div>`;
+
+  const tiles = `
+  <div class="row" style="align-items:stretch">
+    <div class="tile">💰 Retenido en garantía<b>${mxn(libro.dinero_retenido)}</b>
+      <small class="muted">${libro.ordenes_retenidas} órdenes · 🏦 ${mxn(libro.retenido_spei || 0)} SPEI · 💵 ${mxn(libro.retenido_efectivo || 0)} efectivo</small></div>
+    <div class="tile">📤 Por pagar a vendedores<b>${mxn(libro.por_pagar_ventas)}</b></div>
+    <div class="tile">🛡️ Garantías pendientes<b>${mxn(libro.garantias_pendientes)}</b></div>
+    <div class="tile">↩️ Reembolsos pendientes<b>${mxn(libro.reembolsos_pendientes)}</b></div>
+  </div>
+  <div class="row" style="align-items:stretch;margin-top:8px">
+    ${corteTile("Corte moderación", ct?.dueno, libro.corte_moderador_acumulado, libro.corte_moderador_pendiente)}
+    ${corteTile("Corte tienda", ct?.tienda, libro.corte_tienda_acumulado, libro.corte_tienda_pendiente)}
+    <div class="tile">⚠️ Exposición garantías<b>${mxn(libro.exposicion_garantias_activas)}</b><small class="muted">peor caso, ${libro.subastas_activas} activas</small></div>
+  </div>
+  <p class="hint">El corte 5/3 es interno — los clientes solo ven el 8 % (§2).
+    El efectivo está en la caja de la tienda y el SPEI en la cuenta única: son dos bolsas distintas.</p>`;
+
+  const tipos = { venta: ["Venta (92 %)", ""], garantia: ["🛡️ Garantía", "rojo"], reembolso: ["↩️ Reembolso", "info"] };
+  const lista = pendientes.map((p) => {
+    const b = p.expand?.beneficiario;
+    const [t, cls] = tipos[p.tipo] || [p.tipo, ""];
+    return `<div class="card">
+      <div class="row spread">
+        <span><span class="badge ${cls}">${t}</span> <b>${mxn(p.monto)}</b> → ${ligaUsuario(b)}
+          ${b?.clabe ? `<span class="copy-chip" onclick="copiar('${b.clabe}','CLABE copiada ✓')">🏦 ${b.clabe}</span>` : '<small class="muted">(sin CLABE: efectivo en tienda)</small>'}</span>
+        ${accion("✅ Marcar pagado…", () => abrirDialogoPayout(p))}
+        ${accion("✕ Anular", () => anularPayout(p.id), "sec")}
+      </div>
+      ${b ? `<small class="muted">${persona(b, "Beneficiario")}</small>` : ""}
+    </div>`;
+  }).join("");
+
+  // Historial de garantías (Fase 2): quién cubrió cada una → a quién pasó el cartón
+  const garantias = await pb.collection("payouts").getFullList({
+    filter: "tipo = 'garantia'", sort: "-created", expand: "beneficiario,order,order.auction",
+  });
+  const pagadorTxt = { tienda: "🏪 Tienda", moderador: "🛡️ Moderador", miembro: "👤 Miembro" };
+  const listaG = garantias.map((p) => {
+    const a = p.expand?.order?.expand?.auction;
+    return `<div class="row spread" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span>${a ? `<span class="num-chip">${numFmt(a.numero)}</span> ${esc(a.titulo)}` : "—"}
+        <small class="muted">→ ${ligaUsuario(p.expand?.beneficiario)}</small></span>
+      <span><b>${mxn(p.monto)}</b> ${p.status === "pagado"
+        ? `<span class="badge ok">${pagadorTxt[p.pagador] || esc(p.pagador)} ${esc(p.pagador_detalle || "")}</span> <small class="muted">cartón → pagador</small>`
+        : p.status === "cancelado" ? '<span class="badge">Anulada</span>' : '<span class="badge warn">Pendiente</span>'}</span>
+    </div>`;
+  }).join("");
+
+  const mesActual = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" })
+    .format(new Date()).slice(0, 7);
+
+  cont.innerHTML = tiles +
+    `<div class="btnrow">
+      ${accion("⬇️ Libro de payouts (CSV)", exportarLibro, "sec")}
+      ${accion("⬇️ Órdenes (CSV)", exportarOrdenes, "sec")}
+      ${esRoot() ? accion("⬇️ Caja negra (CSV)", exportarEventos, "sec") : ""}
+    </div>` +
+    `<h2 style="margin-top:16px">Payouts pendientes <span class="badge">${pendientes.length}</span></h2>` +
+    (lista || `<div class="empty">Nada pendiente de transferir 🎉</div>`) +
+    (garantias.length ? `
+    <div class="card">
+      <h2>🛡️ Garantías <span class="badge">${garantias.length}</span></h2>
+      <small class="muted">El cartón pasa a quien cubre cada garantía (regla 12); aquí queda el registro.</small>
+      ${listaG}
+    </div>` : "") +
+    `<div class="card">
+      <h2>🤝 Liquidación tienda–moderador</h2>
+      <small class="muted">Corte interno 5/3 sobre ventas pagadas del mes — solo para ojos de moderación (§2).
+      La cadencia (semanal/mensual) sigue abierta en §12; el reporte sirve para cualquiera.</small>
+      <div class="row" style="margin-top:8px">
+        <input type="month" id="liq-mes" value="${mesActual}" style="flex:1;min-width:140px">
+        ${accion("Calcular", calcularLiquidacion)}
+      </div>
+      <div id="liq-res"></div>
+    </div>` +
+    (esRoot() ? `<div id="cortes-box"><p class="muted">Cargando cortes…</p></div>` : "");
+
+  if (esRoot()) cargarCortes();
+}
+
+// ================= CORTES (solo el dueño) =================
+//
+// La app calcula sola el 5/3 de cada venta, pero el reparto de verdad pasa
+// fuera: se le liquida a la tienda, uno saca lo suyo, y de vez en cuando se
+// vende algo en mostrador. Aquí se anota todo eso para que el saldo del panel
+// sea el que hay que pagar y no el de las ventas de la app.
+
+function fechaHoyMX() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
+}
+
+const CORTE_TIPOS = {
+  venta_externa: "🛒 Venta fuera de la app",
+  liquidacion_tienda: "🏪 Le liquidé a la tienda",
+  liquidacion_dueno: "👑 Saqué lo mío",
+  ajuste: "✏️ Ajuste a mano",
+};
+
+async function cargarCortes() {
+  const box = document.getElementById("cortes-box");
+  if (!box) return;
+  let d;
+  try { d = await api("/api/x/mod/cortes"); }
+  catch (err) { box.innerHTML = `<p class="muted">No se pudieron cargar los cortes: ${esc(errMsg(err))}</p>`; return; }
+
+  // Una fila por parte: de dónde vino cada peso y cuánto queda por repartir.
+  const filaParte = (icono, titulo, p) => `
+    <div class="row spread" style="padding:6px 0;border-bottom:1px solid var(--line);font-size:.88rem">
+      <span>${icono} <b>${titulo}</b><br>
+        <small class="muted">ventas de la app ${mxn(p.cobrado.total)} (🏦 ${mxn(p.cobrado.spei)} · 💵 ${mxn(p.cobrado.efectivo)})
+        ${p.manual ? ` · fuera de la app ${mxn(p.manual)}` : ""}
+        ${p.liquidado ? ` · ya liquidado ${mxn(p.liquidado)}` : ""}</small></span>
+      <span style="text-align:right">saldo<br><b style="color:var(--accent);font-size:1.05rem">${mxn(p.saldo)}</b></span>
+    </div>`;
+
+  const tiendas = d.zonas.map((z) => `
+    <div class="card flat" style="background:var(--surface-2)">
+      <div class="row spread">
+        <b>${esc(z.nombre)} — ${esc(z.tienda)}${z.activa ? "" : ' <span class="badge">inactiva</span>'}</b>
+        <span class="muted" style="font-size:.82rem">
+          moderación ${z.pct_moderador} % · tienda ${z.pct_tienda} %
+          ${z.pct_propios ? "" : " <i>(heredados)</i>"}</span>
+      </div>
+      ${filaParte("👑", "Lo tuyo", z.resumen.dueno)}
+      ${filaParte("🏪", "La tienda", z.resumen.tienda)}
+      <div class="row" style="margin-top:8px;gap:6px;align-items:center">
+        <label class="muted" style="font-size:.82rem">% moderación</label>
+        <input type="number" step="0.5" min="0" max="50" id="pm-${z.id}" value="${z.pct_moderador}" style="width:80px">
+        <label class="muted" style="font-size:.82rem">% tienda</label>
+        <input type="number" step="0.5" min="0" max="50" id="pt-${z.id}" value="${z.pct_tienda}" style="width:80px">
+        ${accion("Guardar %", () => guardarPctZona(z.id), "sec")}
+      </div>
+      <p class="hint">Cambiar el porcentaje NO reescribe lo ya vendido: cada orden congela su desglose al crearse (regla 16).</p>
+    </div>`).join("");
+
+  const movs = d.movimientos.map((m) => `
+    <div class="row spread" style="padding:6px 0;border-bottom:1px solid var(--line);font-size:.85rem">
+      <span>${fecha(m.fecha).split(",")[0]} · <b>${esc(m.concepto)}</b>
+        ${m.zona_nombre ? `<span class="badge">${esc(m.zona_nombre)}</span>` : ""}
+        <br><small class="muted">${CORTE_TIPOS[m.tipo] || esc(m.tipo)}
+        ${m.base ? ` · base ${mxn(m.base)} ${m.metodo === "efectivo" ? "💵" : "🏦"}` : ""}
+        ${m.nota ? ` · ${esc(m.nota)}` : ""}</small></span>
+      <span style="text-align:right">
+        ${m.com_tienda ? `🏪 ${m.com_tienda > 0 ? "+" : "−"}${mxn(Math.abs(m.com_tienda))}<br>` : ""}
+        ${m.com_moderador ? `👑 ${m.com_moderador > 0 ? "+" : "−"}${mxn(Math.abs(m.com_moderador))}` : ""}
+        ${accion("✕", () => borrarMovimiento(m.id), "sec")}</span>
+    </div>`).join("");
+
+  box.innerHTML = `
+    <div class="card">
+      <h2>🧾 Cortes <span class="badge rojo">solo tú</span></h2>
+      <small class="muted">Lo que le toca a la tienda y lo que te toca a ti, con el efectivo y el SPEI por separado.
+      El saldo es lo ya cobrado más lo de fuera de la app, menos lo que ya se liquidó.</small>
+      <div class="btnrow">${accion("📋 Ver el corte del día", verResumen, "sec")}</div>
+      <pre id="resumen-hoy" class="anuncio" hidden></pre>
+      ${tiendas}
+
+      <details style="margin-top:12px">
+        <summary style="cursor:pointer"><b>➕ Anotar un movimiento</b></summary>
+        <div style="margin-top:10px">
+          <label class="field"><span>Qué pasó</span>
+            <select id="mv-tipo">
+              ${Object.entries(CORTE_TIPOS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("")}
+            </select></label>
+          <label class="field"><span>Tienda</span>
+            <select id="mv-zona">${d.zonas.map((z) => `<option value="${z.id}">${esc(z.nombre)} — ${esc(z.tienda)}</option>`).join("")}</select></label>
+          <label class="field"><span>Fecha</span><input type="date" id="mv-fecha" value="${fechaHoyMX()}"></label>
+          <label class="field"><span>Concepto</span><input id="mv-concepto" maxlength="160" placeholder="p. ej. Liquidación de la semana"></label>
+
+          <div id="mv-venta">
+            <label class="field"><span>Monto de la venta</span><input type="number" id="mv-base" min="1" step="1" placeholder="500"></label>
+            <label class="field"><span>Cómo se pagó</span>
+              <select id="mv-metodo"><option value="efectivo">💵 Efectivo</option><option value="spei">🏦 SPEI</option></select></label>
+            <p class="hint">Los cortes se calculan solos con los porcentajes de esa tienda.</p>
+          </div>
+          <div id="mv-liq" hidden>
+            <label class="field"><span>Cuánto se pagó</span><input type="number" id="mv-monto" min="1" step="1" placeholder="300"></label>
+          </div>
+          <div id="mv-ajuste" hidden>
+            <label class="field"><span>Ajuste a la tienda (+ suma, − resta)</span><input type="number" id="mv-ct" step="1" value="0"></label>
+            <label class="field"><span>Ajuste a lo tuyo (+ suma, − resta)</span><input type="number" id="mv-cm" step="1" value="0"></label>
+          </div>
+          <label class="field"><span>Nota</span><input id="mv-nota" maxlength="300" placeholder="opcional (obligatoria en los ajustes)"></label>
+          <div class="btnrow">${accion("Anotar", guardarMovimiento)}</div>
+        </div>
+      </details>
+
+      <h2 style="margin-top:14px">Movimientos <span class="badge">${d.movimientos.length}</span></h2>
+      ${movs || '<p class="muted">Todavía no has anotado nada.</p>'}
+    </div>`;
+
+  // Cada tipo pide cosas distintas; enseñar los tres bloques a la vez invita a
+  // llenar el que no es y recibir un 400 sin entender por qué.
+  const sel = document.getElementById("mv-tipo");
+  const pintar = () => {
+    const t = sel.value;
+    document.getElementById("mv-venta").hidden = t !== "venta_externa";
+    document.getElementById("mv-liq").hidden = !t.startsWith("liquidacion");
+    document.getElementById("mv-ajuste").hidden = t !== "ajuste";
+  };
+  sel.onchange = pintar;
+  pintar();
+}
+
+// El mismo texto que sale solo a las 21:00 — se pide en modo "solo ver" para
+// no gastar un WhatsApp cada vez que uno tiene curiosidad.
+async function verResumen() {
+  const caja = document.getElementById("resumen-hoy");
+  try {
+    const r = await api("/api/x/mod/resumen?solo_ver=1", {});
+    caja.textContent = r.texto;
+    caja.hidden = false;
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function guardarPctZona(id) {
+  const mod = Number(document.getElementById("pm-" + id).value);
+  const tienda = Number(document.getElementById("pt-" + id).value);
+  try {
+    await pb.collection("zonas").update(id, { com_moderador_pct: mod, com_tienda_pct: tienda });
+    toast("Porcentajes guardados ✓");
+    cargarPagos();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function guardarMovimiento() {
+  const v = (id) => document.getElementById(id).value;
+  const body = {
+    tipo: v("mv-tipo"), zona: v("mv-zona"), fecha: v("mv-fecha"),
+    concepto: v("mv-concepto").trim(), nota: v("mv-nota").trim(),
+  };
+  if (body.tipo === "venta_externa") { body.base = Number(v("mv-base")); body.metodo = v("mv-metodo"); }
+  else if (body.tipo === "ajuste") { body.com_tienda = Number(v("mv-ct")); body.com_moderador = Number(v("mv-cm")); }
+  else body.monto = Number(v("mv-monto"));
+  try {
+    await api("/api/x/mod/cortes", body);
+    toast("Anotado ✓");
+    cargarPagos();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function borrarMovimiento(id) {
+  if (!confirm("¿Borrar este movimiento? El saldo se recalcula.")) return;
+  try {
+    await pb.send(`/api/x/mod/cortes/${id}`, { method: "DELETE" });
+    toast("Borrado ✓");
+    cargarPagos();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function marcarPayout(id, extra) {
+  try {
+    await api(`/api/x/mod/payouts/${id}/pagado`, extra);
+    toast("Payout marcado ✓");
+    document.getElementById("dlg-garantia").close();
+    cargarPagos();
+  } catch (err) { toast(errMsg(err), true); }
+}
+document.addEventListener("click", (ev) => {
+  if (ev.target.id === "g-ok") {
+    const body = {
+      via: document.getElementById("g-via").value,
+      evidencia: document.getElementById("g-evidencia").value,
+    };
+    if (garantiaEsGarantia) {
+      body.pagador = document.getElementById("g-pagador").value;
+      body.pagador_detalle = document.getElementById("g-detalle").value;
+    }
+    marcarPayout(garantiaPayoutId, body);
+  }
+});
+
+async function anularPayout(id) {
+  const motivo = prompt("Motivo de la anulación (garantía → la orden vuelve a impago; reembolso → vuelve a pagada):");
+  if (!motivo) return;
+  try {
+    await api(`/api/x/mod/payouts/${id}/anular`, { motivo });
+    toast("Payout anulado ✓");
+    cargarPagos();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// ================= USUARIOS =================
+//
+// La comunidad completa de un vistazo: quién compra, quién vende, quién debe
+// y quién tiene algo atorado. Buscar de uno en uno (Config) sirve para actuar
+// sobre alguien concreto; esto sirve para VER — y por eso es lista ordenable
+// y filtrable, no un buscador.
+
+let USUARIOS = [];
+let uOrden = { campo: "debe", asc: false };
+let uFiltroChip = "todos";
+
+// "Lo que debe": lo pendiente de pago (ya es una orden) más lo que va ganando
+// (si la subasta cerrara ahorita, sería suyo). Cada renglón se puede quitar
+// del total en la ficha — para eso viaja el detalle.
+function deudaDe(u) {
+  return u.pend_pago.reduce((s, x) => s + x.monto, 0) +
+    u.liderando.reduce((s, x) => s + x.monto, 0);
+}
+
+async function cargarUsuarios() {
+  const cont = document.getElementById("tab-usuarios");
+  cont.innerHTML = `<p class="muted">Cargando…</p>`;
+  try {
+    USUARIOS = (await api("/api/x/mod/usuarios/lista")).usuarios || [];
+  } catch (err) { cont.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`; return; }
+  pintarUsuarios();
+}
+
+function pintarUsuarios() {
+  const cont = document.getElementById("tab-usuarios");
+  const q = (document.getElementById("u-filtro")?.value || "").toLowerCase().trim();
+
+  let lista = USUARIOS.filter((u) => {
+    if (q && !(u.alias || "").toLowerCase().includes(q) && !(u.phone || "").includes(q)) return false;
+    if (uFiltroChip === "deben") return deudaDe(u) > 0;
+    if (uFiltroChip === "pendientes") return u.pend_pago.length || u.por_recoger || u.esperando_carton || u.en_disputa;
+    if (uFiltroChip === "castigados") return u.estado === "ban" || u.estado === "suspendido" || u.strikes > 0 || u.strikes_vendedor > 0;
+    return true;
+  });
+
+  const nPend = (u) => u.pend_pago.length + u.por_recoger + u.esperando_carton + u.en_disputa + u.liderando.length;
+  const val = (u, c) => c === "alias" ? (u.alias || "").toLowerCase()
+    : c === "compras" ? u.compras_monto : c === "ventas" ? u.ventas_monto
+    : c === "pendientes" ? nPend(u)
+    : c === "debe" ? deudaDe(u) : c === "alta" ? u.created : 0;
+  lista.sort((a, b) => {
+    const x = val(a, uOrden.campo), y = val(b, uOrden.campo);
+    const r = x < y ? -1 : x > y ? 1 : 0;
+    return uOrden.asc ? r : -r;
+  });
+
+  const th = (campo, titulo) => `<th data-uorden="${campo}" style="cursor:pointer;white-space:nowrap">
+    ${titulo}${uOrden.campo === campo ? (uOrden.asc ? " ▲" : " ▼") : ""}</th>`;
+  const chip = (id, titulo) => `<button class="btn sm ${uFiltroChip === id ? "" : "sec"}" data-uchip="${id}">${titulo}</button>`;
+
+  const filas = lista.map((u) => {
+    const debe = deudaDe(u);
+    const pendientes = [];
+    if (u.pend_pago.length) pendientes.push(`💰 ${u.pend_pago.length} por pagar`);
+    if (u.por_recoger) pendientes.push(`🔑 ${u.por_recoger} por recoger`);
+    if (u.esperando_carton) pendientes.push(`📦 ${u.esperando_carton} cartón`);
+    if (u.en_disputa) pendientes.push(`⚖️ ${u.en_disputa} disputa`);
+    if (u.liderando.length) pendientes.push(`🏆 gana ${u.liderando.length}`);
+    return `<tr data-uficha="${u.id}" style="cursor:pointer;border-bottom:1px solid var(--line)">
+      <td style="padding:7px 6px"><b>${esc(u.alias || "(sin alias)")}</b>
+        ${u.rol === "root" ? '<span class="badge rojo">ROOT</span>' : u.rol === "moderador" ? '<span class="badge info">RR</span>' : ""}
+        ${u.estado === "ban" ? '<span class="badge rojo">BAN</span>' : u.estado === "suspendido" ? '<span class="badge warn">SUSP</span>' : ""}
+        ${(u.strikes || u.strikes_vendedor) ? `<small class="muted">⚡${u.strikes}/${u.strikes_vendedor}</small>` : ""}
+        ${accion("📋", () => abrirHistorialUsuario(u.id), "sec")}<br>
+        <small class="muted">${esc(u.phone || "")}</small></td>
+      <td style="text-align:right;font-size:.82rem">${pendientes.join("<br>") || '<span class="muted">—</span>'}</td>
+      <td style="text-align:right">${u.compras_n}<br><small class="muted">${mxn(u.compras_monto)}</small></td>
+      <td style="text-align:right">${u.ventas_n}<br><small class="muted">${mxn(u.ventas_monto)}</small></td>
+      <td style="text-align:right;${debe > 0 ? "color:var(--accent);font-weight:600" : ""}">${debe > 0 ? mxn(debe) : "—"}</td>
+    </tr>
+    <tr hidden><td colspan="5" id="uficha-${u.id}"></td></tr>`;
+  }).join("");
+
+  cont.innerHTML = `
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+      <input id="u-filtro" placeholder="Filtrar por alias o teléfono…" value="${esc(q)}" style="flex:1;min-width:180px">
+      ${chip("todos", "Todos")} ${chip("deben", "💰 Deben")} ${chip("pendientes", "⏳ Con pendientes")} ${chip("castigados", "⚡ Strikes/susp.")}
+    </div>
+    <p class="muted" style="font-size:.82rem">${lista.length} de ${USUARIOS.length} · toca un renglón para la ficha completa</p>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.9rem">
+      <thead><tr style="border-bottom:2px solid var(--line);text-align:right">
+        ${th("alias", "Usuario").replace("text-align:right", "")}${th("pendientes", "Pendientes")}${th("compras", "Compras")}${th("ventas", "Ventas")}${th("debe", "Debe")}
+      </tr></thead>
+      <tbody>${filas || `<tr><td colspan="5" class="muted" style="padding:14px">Nadie coincide con el filtro.</td></tr>`}</tbody>
+    </table></div>`;
+
+  // El repintado reconstruye el input: sin devolverle el foco y el cursor,
+  // escribir "ana" repintaba en la primera letra y las otras dos se perdían.
+  const filtro = document.getElementById("u-filtro");
+  filtro.oninput = () => {
+    const pos = filtro.selectionStart;
+    pintarUsuarios();
+    const f2 = document.getElementById("u-filtro");
+    f2.focus();
+    f2.setSelectionRange(pos, pos);
+  };
+  cont.querySelectorAll("[data-uorden]").forEach((el) => el.onclick = () => {
+    const c = el.dataset.uorden;
+    uOrden = { campo: c, asc: uOrden.campo === c ? !uOrden.asc : c === "alias" };
+    pintarUsuarios();
+  });
+  cont.querySelectorAll("[data-uchip]").forEach((el) => el.onclick = () => { uFiltroChip = el.dataset.uchip; pintarUsuarios(); });
+  cont.querySelectorAll("[data-uficha]").forEach((el) => el.onclick = (ev) => {
+    if (ev.target.closest("button, a")) return; // los botones de la ficha no cierran la fila
+    const fila = document.getElementById("uficha-" + el.dataset.uficha).parentElement;
+    fila.hidden = !fila.hidden;
+    if (!fila.hidden) pintarFichaUsuario(USUARIOS.find((u) => u.id === el.dataset.uficha));
+  });
+}
+
+// El 📋 de la fila: abre la ficha (si hace falta) y despliega el historial
+// completo de un jalón — es el camino corto que pidió el dueño.
+function abrirHistorialUsuario(uid) {
+  const fila = document.getElementById("uficha-" + uid).parentElement;
+  const u = USUARIOS.find((x) => x.id === uid);
+  if (fila.hidden) { fila.hidden = false; pintarFichaUsuario(u); }
+  const hist = document.getElementById("uhist-" + uid);
+  if (!hist.dataset.abierto) verHistorialUsuario(u);
+}
+
+// La ficha: lo mismo que da la búsqueda de Config (acciones incluidas, que ya
+// existen como funciones y se reusan tal cual), más la calculadora de deuda.
+function pintarFichaUsuario(u) {
+  const cont = document.getElementById("uficha-" + u.id);
+
+  // Cada renglón se suma o se quita del total con su botón: sirve para
+  // negociar un "me pagas estas dos y la otra la cancelamos" viendo el número
+  // exacto, en vez de sacar la cuenta a mano.
+  const items = [
+    ...u.pend_pago.map((x) => ({ ...x, tipo: "💰 Por pagar" })),
+    ...u.liderando.map((x) => ({ ...x, tipo: "🏆 Va ganando" })),
+  ];
+  const renglones = items.map((x, i) => `
+    <div class="row spread" style="padding:4px 0;font-size:.87rem">
+      <span><button class="btn sm" data-usuma="${i}" data-activo="1">✓</button>
+        ${x.tipo} <span class="num-chip">${numFmt(x.numero)}</span> ${esc(x.titulo)}</span>
+      <b data-umonto="${i}">${mxn(x.monto)}</b>
+    </div>`).join("");
+
+  // La página del usuario: TODO lo que se sabe de él, junto. Las acciones de
+  // edición son SOLO del root desde el 11/ago/2026 (antes el Red Rabbit podía
+  // castigar); el servidor exige lo mismo, esto nada más no enseña botones
+  // que van a rebotar.
+  const rolTxt = u.rol === "root" ? '<span class="badge rojo">ROOT</span>'
+    : u.rol === "moderador" ? '<span class="badge info">RED RABBIT</span>' : "miembro";
+  const estadoTxt = u.estado === "ban" ? '<span class="badge rojo">BAN</span>'
+    : u.estado === "suspendido" ? `<span class="badge warn">suspendido hasta ${fecha(u.suspendido_hasta)}</span>`
+    : "activo";
+  cont.innerHTML = `<div class="card flat" style="background:var(--surface-2);margin:4px 0">
+    <p class="muted" style="font-size:.84rem;line-height:1.7">
+      📱 <a href="${waMe(u.phone)}" target="_blank">${esc(u.phone || "sin teléfono")}</a>
+      · 🏦 ${u.clabe ? `<span class="copy-chip" onclick="copiar('${u.clabe}','CLABE copiada ✓')">${esc(u.clabe)}</span>` : "sin CLABE (se le paga en efectivo)"}
+      · rol: ${rolTxt} · estado: ${estadoTxt}<br>
+      🛒 ${u.compras_n} compras (${mxn(u.compras_monto)} entregadas) · 💰 ${u.ventas_n} ventas (${mxn(u.ventas_monto)})
+      · ⚡ strikes ${u.strikes}/3 · vendedor ${u.strikes_vendedor}<br>
+      Miembro desde ${fecha(u.created)}${u.acepto_at ? ` · aceptó reglas ${esc(u.acepto_version || "")} el ${fecha(u.acepto_at)}` : " · ⚠️ sin constancia de reglas"}</p>
+    ${items.length ? `
+      <b style="font-size:.9rem">Cuánto debe (quita renglones con ✓)</b>
+      ${renglones}
+      <div class="row spread" style="border-top:2px solid var(--line);padding-top:6px;margin-top:4px">
+        <b>Total seleccionado</b><b style="color:var(--accent);font-size:1.1rem" id="utotal-${u.id}"></b>
+      </div>` : `<p class="muted" style="font-size:.86rem">No debe nada ahora mismo.</p>`}
+    <div class="btnrow" style="margin-top:8px">
+      ${esRoot() ? (u.rol === "root" ? "" :
+        u.rol === "moderador" ? accion("Quitar moderador", () => opUsuario(u.id, { rol: "miembro" }), "sec") :
+        accion("Hacer moderador Red Rabbit", () => opUsuario(u.id, { rol: "moderador" }), "sec")) : ""}
+      ${esRoot() && u.rol === "moderador" ? accion(
+        (u.zonas_moderadas || []).length ? `🗺️ Zonas (${u.zonas_moderadas.length})…` : "⚠️ Sin zonas — asignar…",
+        () => zonasDeModerador(u), "sec") : ""}
+      ${esRoot() && u.rol !== "root" ? (u.estado !== "ban" ? accion("🚫 Ban", async () => {
+          if (!confirm("Ban definitivo por número. ¿Seguro?")) return;
+          await opUsuario(u.id, { estado: "ban" });
+          mostrarPosiciones(u.id);
+        }, "sec") : accion("Quitar ban", () => opUsuario(u.id, { estado: "activo" }), "sec")) : ""}
+      ${esRoot() && u.estado === "suspendido" ? accion("Levantar suspensión", () => opUsuario(u.id, { estado: "activo" }), "sec") : ""}
+      ${esRoot() && u.rol !== "root" ? accion("✏️ Strikes…", () => corregirStrikes(u, "strikes"), "sec") +
+        accion("✏️ Strikes vendedor…", () => corregirStrikes(u, "strikes_vendedor"), "sec") : ""}
+      ${esRoot() ? accion("📱 Cambiar número…", () => cambiarNumero(u), "sec") : ""}
+      ${accion("📋 Historial completo", () => verHistorialUsuario(u), "sec")}
+      ${esRoot() && u.rol !== "root" ? accion("🗑️ Anonimizar (ARCO)…", () => anonimizarUsuario(u), "sec") : ""}
+    </div>
+    <div id="uhist-${u.id}"></div>
+  </div>`;
+
+  const recalcular = () => {
+    let total = 0;
+    cont.querySelectorAll("[data-usuma]").forEach((b) => {
+      if (b.dataset.activo === "1") total += items[Number(b.dataset.usuma)].monto;
+    });
+    const t = document.getElementById("utotal-" + u.id);
+    if (t) t.textContent = mxn(total);
+  };
+  cont.querySelectorAll("[data-usuma]").forEach((b) => {
+    b.onclick = () => {
+      const on = b.dataset.activo === "1";
+      b.dataset.activo = on ? "0" : "1";
+      b.textContent = on ? "✕" : "✓";
+      b.classList.toggle("sec", on);
+      const m = cont.querySelector(`[data-umonto="${b.dataset.usuma}"]`);
+      m.style.textDecoration = on ? "line-through" : "";
+      m.style.opacity = on ? ".45" : "1";
+      recalcular();
+    };
+  });
+  recalcular();
+}
+
+// ================= WHATSAPP (outbox + soporte) =================
+
+// Lo que la gente manda al WhatsApp de la app: casi siempre el comprobante de
+// pago. Antes la bandeja decía "[image no textual]" y el archivo se quedaba en
+// Meta —que lo borra a los 30 días—, así que llegaba el aviso de que había un
+// comprobante y nunca el comprobante.
+function adjuntosDe(s, token) {
+  const files = s.adjuntos || [];
+  if (!files.length) {
+    if (s.media_status === "pendiente") return `<p class="muted" style="font-size:.85rem">📎 bajando el adjunto…</p>`;
+    if (s.media_status === "error") return `<p class="muted" style="font-size:.85rem">📎 no se pudo bajar: ${esc(s.media_error || "")}</p>`;
+    return "";
+  }
+  const liga = (f, extra) => pb.files.getURL(s, f, Object.assign(token ? { token } : {}, extra || {}));
+  return `<div class="row" style="gap:8px;flex-wrap:wrap;margin:6px 0">` + files.map((f) =>
+    /\.(jpe?g|png|webp|gif)$/i.test(f)
+      ? `<a href="${liga(f)}" target="_blank" rel="noopener" title="Abrir en grande">
+           <img src="${liga(f, { thumb: "300x300" })}" alt="Adjunto de WhatsApp"
+                style="max-width:150px;border-radius:8px;border:1px solid var(--line)"></a>`
+      : `<a class="btn sm sec" href="${liga(f)}" target="_blank" rel="noopener">📄 ${esc(f)}</a>`,
+  ).join("") + `</div>`;
+}
+
+// Acuse de Meta. "Enviado" solo quiere decir que Meta lo aceptó; lo que dice
+// si de verdad llegó es esto, y viene minutos después por el webhook.
+const ENTREGA = {
+  aceptado: ["📨 Aceptado por Meta", ""],
+  entregado: ["✅ Entregado", "ok"],
+  leido: ["👀 Leído", "ok"],
+  fallido: ["🚫 NO ENTREGADO", "rojo"],
+};
+
+async function cargarWhats() {
+  const cont = document.getElementById("tab-whats");
+  const hace7 = new Date(Date.now() - 7 * 864e5).toISOString().replace("T", " ");
+  const [tareas, soporte, recientes] = await Promise.all([
+    pb.collection("tasks").getFullList({ filter: "status = 'pendiente' || status = 'error'", sort: "created", expand: "user" }),
+    pb.collection("soporte").getFullList({ filter: "atendido = false", sort: "-created" }),
+    // Para contestar "¿de verdad están llegando?" con números y no con
+    // corazonadas: la app daba por bueno todo lo que Meta aceptaba.
+    pb.collection("tasks").getList(1, 500, {
+      filter: `created >= "${hace7}" && wa_msg_id != ""`, fields: "entrega", sort: "-created",
+    }).catch(() => ({ items: [] })),
+  ]);
+
+  const acuses = { aceptado: 0, entregado: 0, leido: 0, fallido: 0 };
+  for (const t of recientes.items || []) if (acuses[t.entrega] !== undefined) acuses[t.entrega]++;
+  const conAcuse = acuses.entregado + acuses.leido + acuses.fallido;
+
+  // Los adjuntos van protegidos (un comprobante trae nombre, banco y cuenta),
+  // así que el archivo pide una llave temporal aparte de la sesión.
+  let tokenArchivos = "";
+  if (soporte.some((s) => (s.adjuntos || []).length)) {
+    try { tokenArchivos = await pb.files.getToken(); } catch (_) { tokenArchivos = ""; }
+  }
+  // Los OTP van AL FRENTE: expiran en 10 minutos
+  tareas.sort((a, b) =>
+    ((b.plantilla === "otp") - (a.plantilla === "otp")) || a.created.localeCompare(b.created));
+  const n = document.getElementById("n-whats");
+  n.hidden = (tareas.length + soporte.length) === 0;
+  n.textContent = tareas.length + soporte.length;
+
+  // Del /api/x/info público, no del Config: el Config es root-only y la
+  // bandeja también la usan los moderadores Red Rabbit.
+  const modoApi = (INFO.modo_envio === "api");
+  const listaT = tareas.map((t) => `
+    <div class="card ${t.status === "error" ? "" : "flat"}">
+      <div class="row spread">
+        <b>📱 ${t.expand?.user ? `${ligaUsuario(t.expand.user)} · ` : ""}${esc(t.to_phone)} <small class="muted">(${esc(t.plantilla)})</small></b>
+        <span>${t.entrega && ENTREGA[t.entrega] ? `<span class="badge ${ENTREGA[t.entrega][1]}">${ENTREGA[t.entrega][0]}</span>` : ""}
+        ${t.status === "error" ? `<span class="badge rojo">ERROR ×${t.intentos}</span>` : ""}</span>
+      </div>
+      <pre class="anuncio" style="margin:8px 0">${esc(t.texto)}</pre>
+      ${t.last_error ? `<small style="color:var(--accent)">${esc(t.last_error)}</small>` : ""}
+      <div class="btnrow">
+        <a class="btn sm" target="_blank" href="${waMe(t.to_phone, t.texto)}">💬 Abrir chat con texto</a>
+        ${accion("✓ Marcar enviado", () => opTask(t.id, "enviado"), "ok")}
+        ${t.status === "error" ? accion("🔄 Reintentar", () => opTask(t.id, "reintentar"), "sec") : ""}
+        ${accion("✕", () => opTask(t.id, "cancelar"), "sec")}
+      </div>
+    </div>`).join("");
+
+  const listaS = soporte.map((s) => `
+    <div class="card">
+      <div class="row spread">
+        <b>📨 ${esc(s.nombre || s.de_phone)}</b>
+        <small class="muted">${fecha(s.created)}</small>
+      </div>
+      <p>${esc(s.texto)}</p>
+      ${adjuntosDe(s, tokenArchivos)}
+      ${s.de_phone && modoApi ? `
+      <div class="row" style="margin-top:6px">
+        <input type="text" id="resp-${s.id}" maxlength="3500" style="flex:1;min-width:170px"
+          placeholder="Respuesta… (sale desde el número oficial)">
+        ${accion("📤 Responder", () => responderSoporte(s.id))}
+      </div>` : ""}
+      <div class="btnrow">
+        ${s.de_phone ? `<a class="btn sm ${modoApi ? "sec" : ""}" target="_blank" href="${waMe(s.de_phone)}">💬 ${modoApi ? "Desde mi WhatsApp" : "Responder"}</a>` : ""}
+        ${accion("✓ Atendido", async () => {
+          await pb.collection("soporte").update(s.id, { atendido: true });
+          cargarWhats();
+        }, "sec")}
+      </div>
+    </div>`).join("");
+
+  cont.innerHTML = `
+    ${modoApi ? `<p class="badge ok">Modo API: los mensajes salen solos; aquí solo verás errores.</p>`
+      : `<p class="badge warn">Modo manual: manda cada mensaje desde el número de soporte y márcalo.</p>`}
+    <p class="hint">🤖 El número que manda los avisos es un <b>bot</b>: lo que la gente le conteste cae aquí,
+      pero nadie lo ve en un teléfono. El número para hablar con una persona (tú o el moderador) es el de
+      "Tu WhatsApp de contacto" en Config, y es el que la app le enseña a la gente.</p>
+    ${conAcuse ? `<p class="hint">Últimos 7 días: ✅ ${acuses.entregado + acuses.leido} entregados ·
+      ${acuses.fallido ? `🚫 <b>${acuses.fallido} NO entregados</b>` : "🚫 0 no entregados"}${acuses.aceptado ? ` · ⏳ ${acuses.aceptado} sin acuse` : ""}.
+      Meta estrangula la entrega a quien no le escribe seguido; los caídos aparecen aquí abajo para mandarlos a mano.</p>` : ""}
+    <h2 style="margin-top:12px">Por enviar <span class="badge">${tareas.length}</span></h2>
+    ${listaT || `<div class="empty">Nada por enviar ✓</div>`}
+    <h2 style="margin-top:16px">Bandeja de soporte <span class="badge">${soporte.length}</span></h2>
+    ${listaS || `<div class="empty">Sin mensajes nuevos ✓</div>`}
+    <div class="btnrow" style="margin-top:16px">${accion("📜 Ver historial de enviados", verHistorialWhats, "sec")}</div>
+    <div id="whats-historial"></div>`;
+}
+
+// El historial de lo ya mandado: qué se le dijo a quién y si de verdad llegó.
+// Carga bajo demanda (botón) porque son cientos de filas que casi nunca hacen
+// falta — cuando hacen falta, es para resolver un "a mí nunca me avisaron".
+async function verHistorialWhats() {
+  const cont = document.getElementById("whats-historial");
+  if (cont.dataset.abierto) { cont.innerHTML = ""; cont.dataset.abierto = ""; return; }
+  cont.dataset.abierto = "1";
+  cont.innerHTML = `<p class="muted">Cargando…</p>`;
+  try {
+    const hist = await pb.collection("tasks").getList(1, 150, {
+      filter: "status = 'enviado' || status = 'cancelado'", sort: "-created", expand: "user",
+    });
+    const filas = hist.items.map((t) => {
+      const ent = t.entrega && ENTREGA[t.entrega] ? `<span class="badge ${ENTREGA[t.entrega][1]}">${ENTREGA[t.entrega][0]}</span>` : "";
+      return `<details style="border-bottom:1px solid var(--line);padding:6px 0">
+        <summary style="cursor:pointer;font-size:.87rem;list-style:none">
+          <span class="muted">${fecha(t.created)}</span> ·
+          <b>${t.expand?.user ? ligaUsuario(t.expand.user) + " · " : ""}${esc(t.to_phone)}</b>
+          <small class="muted">(${esc(t.plantilla || "texto")})</small>
+          ${ent}${t.status === "cancelado" ? '<span class="badge">cancelado</span>' : ""}
+        </summary>
+        <pre class="anuncio" style="margin:6px 0;font-size:.82rem">${esc(t.texto)}</pre>
+      </details>`;
+    }).join("");
+    cont.innerHTML = `<div class="card flat" style="background:var(--surface-2)">
+      <p class="muted" style="font-size:.82rem">Últimos ${hist.items.length} de ${hist.totalItems}
+        (los enviados se purgan a los 90 días — aviso de privacidad). Toca uno para leer el texto completo.</p>
+      ${filas || '<p class="muted">Todavía no se ha enviado nada.</p>'}
+    </div>`;
+  } catch (err) {
+    cont.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`;
+  }
+}
+
+async function opTask(id, op) {
+  try { await api(`/api/x/mod/tasks/${id}/${op}`, {}); cargarWhats(); }
+  catch (err) { toast(errMsg(err), true); }
+}
+
+// La respuesta sale DESDE el número oficial vía la API (la ventana de 24 h
+// del miembro está abierta porque acaba de escribir). Si Meta la rechaza, el
+// error llega traducido y siempre queda el botón de WhatsApp normal.
+async function responderSoporte(id) {
+  const campo = document.getElementById(`resp-${id}`);
+  const texto = campo.value.trim();
+  if (!texto) { toast("Escribe la respuesta.", true); campo.focus(); return; }
+  try {
+    await api(`/api/x/mod/soporte/${id}/responder`, { texto });
+    toast("Respondido desde el número oficial ✓");
+    cargarWhats();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// ================= CONFIG =================
+
+let CFG = null;
+
+// Los avisos que el worker puede mandar solo. Aquí se eligen cuáles prefiere
+// revisar la moderación antes de que salgan (config.wa_manual).
+const AVISOS = [
+  ["pago_confirmado_codigo", "Pago confirmado + código de recolección"],
+  ["ganaste_subasta", "Ganaste la subasta"],
+  ["carton_vendido", "Tu cartón se vendió"],
+  ["carton_recibido_paga", "El cartón llegó, ya puedes pagar"],
+  ["te_superaron", "Te superaron en la puja"],
+  ["recordatorio_pago", "Recordatorio de pago"],
+  ["recordatorio_carton", "Recordatorio de llevar el cartón"],
+  ["prorroga_otorgada", "Prórroga otorgada"],
+  ["impago_comprador", "Impago: strike y suspensión"],
+  ["aviso_impago_elige", "El ganador no pagó, elige"],
+  ["segunda_oportunidad", "Oferta al segundo lugar"],
+  ["payout_liberado", "Tu pago fue liberado"],
+  ["subasta_aprobada", "Tu subasta se publicó"],
+  ["subasta_regresada", "Tu subasta fue regresada"],
+  ["sin_venta", "Tu subasta cerró sin venta"],
+];
+
+// ---------- Tiendas (zonas) — solo el dueño ----------
+// Cada campo de aquí decide dinero, plazos y a dónde va a parar el cartón de
+// alguien, así que la pantalla dice qué implica cada cosa en vez de pedir
+// datos a secas.
+
+async function cargarZonas() {
+  const cont = document.getElementById("tab-zonas");
+  cont.innerHTML = `<p class="muted">Cargando…</p>`;
+  const zonas = await pb.collection("zonas").getFullList({ sort: "orden" });
+
+  // Cuánto se mueve en cada tienda, para no apagar una con trabajo vivo
+  const activas = {};
+  for (const a of await pb.collection("auctions").getFullList({ filter: "status = 'activa'" })) {
+    activas[a.zona] = (activas[a.zona] || 0) + 1;
+  }
+
+  cont.innerHTML = `
+    <div class="card">
+      <div class="row spread">
+        <h2>🗺️ Tiendas</h2>
+        ${accion("➕ Dar de alta una tienda", () => editarZona(null, zonas.length + 1))}
+      </div>
+      <p class="hint">Cada tienda tiene su reglamento, su comisión, sus plazos, su cuenta y su
+        propia numeración (#001 la suya). Las pestañas solo aparecen en la app cuando hay dos
+        o más activas.</p>
+    </div>` +
+    zonas.map((z) => {
+      const propio = z.com_moderador_pct > 0 && z.com_tienda_pct > 0;
+      const viva = activas[z.id] || 0;
+      return `
+      <div class="card${z.activa ? "" : " flat"}">
+        <div class="row spread">
+          <span><b>${esc(z.nombre)}</b> · ${esc(z.tienda)}
+            ${z.activa ? '<span class="badge ok">activa</span>' : '<span class="badge">apagada</span>'}
+            ${viva ? `<span class="badge info">${viva} subasta(s) en curso</span>` : ""}</span>
+          <small class="muted">siguiente: #${String(z.next_numero || 1).padStart(3, "0")}</small>
+        </div>
+        <p class="mini muted" style="margin:6px 0">
+          📍 ${esc(z.direccion || "sin dirección")} · ${esc(z.horario || "sin horario")}<br>
+          💰 Comisión ${propio ? `<b>${z.com_moderador_pct + z.com_tienda_pct} %</b> (${z.com_moderador_pct} moderación / ${z.com_tienda_pct} tienda)`
+                                : `<b>la general</b> (esta tienda no fijó la suya)`}
+          · ⏱ ${z.dias_carton || 7} días para llevar el cartón, ${z.dias_pago || 7} para pagar<br>
+          🏦 ${z.clabe_pago ? `CLABE ${esc(z.clabe_pago)}` : "<b>sin cuenta propia</b> — cobra a la cuenta general"}
+        </p>
+        <div class="btnrow">
+          ${accion("✏️ Editar", () => editarZona(z), "sec")}
+          ${accion(z.activa ? "⏸️ Apagar" : "▶️ Encender", () => alternarZona(z), "sec")}
+        </div>
+      </div>`;
+    }).join("");
+}
+
+function editarZona(z, ordenSugerido) {
+  const nueva = !z;
+  z = z || {};
+  const dlg = document.createElement("dialog");
+  const f = (id, label, val, hint, type) => `
+    <label class="field"><span>${label}</span>
+      <input type="${type || "text"}" id="z-${id}" value="${esc(val ?? "")}">
+      ${hint ? `<div class="hint">${hint}</div>` : ""}
+    </label>`;
+  dlg.innerHTML = `
+    <h3>${nueva ? "Dar de alta una tienda" : `Editar ${esc(z.nombre)}`}</h3>
+    ${f("nombre", "Nombre de la zona", z.nombre, "Lo que sale en la pestaña. Ej: Cuernavaca, Toluca")}
+    ${f("tienda", "Tienda", z.tienda, "El negocio donde se entrega y se paga en efectivo")}
+    ${f("direccion", "Dirección", z.direccion)}
+    ${f("horario", "Horario", z.horario, "Sale en los avisos de WhatsApp y en el reglamento")}
+    <div class="row">
+      ${f("com_moderador_pct", "% moderación", z.com_moderador_pct, "", "number")}
+      ${f("com_tienda_pct", "% tienda", z.com_tienda_pct, "", "number")}
+    </div>
+    <p class="hint">Los dos juntos o los dos vacíos: si dejas uno solo, lo que se cobra no
+      coincidiría con lo que el reglamento le promete al vendedor. Vacíos = el 5/3 general.</p>
+    <div class="row">
+      ${f("dias_carton", "Días para llevar el cartón", z.dias_carton || 7, "", "number")}
+      ${f("dias_pago", "Días para pagar", z.dias_pago || 7, "", "number")}
+    </div>
+    ${f("clabe_pago", "CLABE de esta tienda", z.clabe_pago, "A dónde transfieren los compradores de ESTA tienda. Vacío = la cuenta general.")}
+    ${f("banco_pago", "Banco", z.banco_pago)}
+    ${f("titular_pago", "Titular", z.titular_pago)}
+    ${f("contacto_phone", "WhatsApp de contacto de esta tienda", z.contacto_phone, "A quién le mandan el comprobante los compradores de ESTA tienda (10 dígitos). Vacío = el tuyo general.")}
+    ${f("orden", "Orden de la pestaña", z.orden ?? ordenSugerido ?? 1, "La primera activa es la zona de casa", "number")}
+    <label class="field"><span>Reglas propias de esta tienda (opcional)</span>
+      <textarea id="z-reglas_extra" rows="3" placeholder="Se muestran junto al reglamento general cuando alguien opera aquí por primera vez">${esc(z.reglas_extra || "")}</textarea>
+    </label>
+    <div class="btnrow">
+      <button class="btn" id="z-guardar">${nueva ? "Dar de alta" : "Guardar"}</button>
+      <button class="btn sec" id="z-cancelar">Cancelar</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  dlg.querySelector("#z-cancelar").onclick = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelector("#z-guardar").onclick = async () => {
+    const v = (id) => document.getElementById(`z-${id}`).value.trim();
+    const n = (id) => parseFloat(v(id)) || 0;
+    const datos = {
+      nombre: v("nombre"), tienda: v("tienda"), direccion: v("direccion"), horario: v("horario"),
+      com_moderador_pct: n("com_moderador_pct"), com_tienda_pct: n("com_tienda_pct"),
+      dias_carton: parseInt(v("dias_carton"), 10) || 7,
+      dias_pago: parseInt(v("dias_pago"), 10) || 7,
+      clabe_pago: v("clabe_pago"), banco_pago: v("banco_pago"), titular_pago: v("titular_pago"),
+      contacto_phone: v("contacto_phone").replace(/\D/g, ""),
+      orden: parseInt(v("orden"), 10) || 1, reglas_extra: v("reglas_extra"),
+    };
+    if (!datos.nombre || !datos.tienda) { toast("El nombre y la tienda son obligatorios.", true); return; }
+    try {
+      if (nueva) {
+        datos.activa = true;
+        datos.reglas_version = "v2-jul2026";
+        await pb.collection("zonas").create(datos);
+        toast(`${datos.nombre} dada de alta ✓ — asígnale su moderador en Config`);
+      } else {
+        await pb.collection("zonas").update(z.id, datos);
+        toast("Tienda actualizada ✓");
+      }
+      dlg.close(); dlg.remove();
+      cargarZonas();
+    } catch (err) { toast(errMsg(err), true); }
+  };
+}
+
+async function alternarZona(z) {
+  const apagando = z.activa;
+  if (apagando && !confirm(
+    `¿Apagar ${z.nombre}?\n\nLas subastas que ya están corriendo ahí siguen su curso y se ` +
+    `entregan normal, pero nadie podrá enviar cartón nuevo a esta tienda.`)) return;
+  try {
+    await pb.collection("zonas").update(z.id, { activa: !z.activa });
+    toast(apagando ? `${z.nombre} apagada` : `${z.nombre} encendida ✓`);
+    cargarZonas();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function cargarConfig() {
+  CFG = await api("/api/x/mod/config");
+  const cont = document.getElementById("tab-config");
+  const f = (id, label, hint, type) => `
+    <label class="field"><span>${label}</span>
+      <input type="${type || "text"}" id="cfg-${id}" value="${esc(CFG[id] ?? "")}">
+      ${hint ? `<div class="hint">${hint}</div>` : ""}
+    </label>`;
+
+  cont.innerHTML = `
+  <div class="card" style="border-color:var(--warn)">
+    <h2>⏸️ Modo pausa (§4.4)</h2>
+    ${CFG.pausada
+      ? `<p>En pausa desde <b>${fecha(CFG.pausada_desde)}</b>. Al reanudar, TODOS los plazos activos se recorren por el tiempo pausado.</p>
+         <button class="btn ok" id="btn-reanudar">▶️ Reanudar operación</button>`
+      : `<p class="muted">Bloquea subastas nuevas, congela plazos e impagos, y avisa a las órdenes activas.</p>
+         <label class="field"><span>Fecha estimada de reapertura (opcional)</span><input type="datetime-local" id="pausa-reapertura"></label>
+         <label class="field"><span>Mensaje (opcional)</span><input type="text" id="pausa-aviso" maxlength="500"></label>
+         <button class="btn warn" id="btn-pausar">⏸️ Activar pausa</button>`}
+  </div>
+
+  <div class="card">
+    <h2>Pagos y tienda</h2>
+    ${f("clabe_pago", "CLABE de la cuenta única", "18 dígitos. A donde transfieren los compradores de cualquier banco (§3.4)")}
+    ${f("banco_pago", "Banco")}
+    ${f("cuenta_pago", "Número de cuenta (mismo banco)", "Opcional: para quien tenga el mismo banco, es más rápido y sin comisión que la CLABE")}
+    ${f("titular_pago", "Titular")}
+    ${f("horario_red_rabbit", "Horario del Red Rabbit", "Aparece en reglas, mensajes e instrucciones")}
+  </div>
+
+  <div class="card">
+    <h2>WhatsApp y app</h2>
+    ${f("base_url", "URL pública de la app", "p. ej. https://subastas.tudominio.mx — se usa en anuncios y links")}
+    ${f("soporte_phone", "Número de Meta / Cloud API (10 dígitos)", "el del login invertido y los avisos automáticos — del otro lado NO hay una app de WhatsApp que alguien abra")}
+    ${f("contacto_phone", "Tu WhatsApp de contacto (10 dígitos)", "el que se le enseña a los clientes para comprobantes de pago y dudas; este sí lo contestas tú")}
+    ${f("canal_url", "Link del Canal de WhatsApp")}
+    <label class="field"><span>Corte del día por WhatsApp</span>
+      <select id="cfg-resumen_diario">
+        <option value="true" ${CFG.resumen_diario ? "selected" : ""}>Sí, mándamelo a las 21:00</option>
+        <option value="false" ${CFG.resumen_diario ? "" : "selected"}>No</option>
+      </select></label>
+    <label class="field"><span>Modo de envío</span>
+      <select id="cfg-whatsapp_mode">
+        <option value="manual" ${CFG.whatsapp_mode !== "api" ? "selected" : ""}>Manual (bandeja + wa.me)</option>
+        <option value="api" ${CFG.whatsapp_mode === "api" ? "selected" : ""}>Cloud API (automático)</option>
+      </select>
+    </label>
+    ${f("wa_phone_id", "Cloud API: Phone Number ID")}
+    ${f("wa_token", "Cloud API: token permanente", "", "password")}
+    ${f("wa_verify_token", "Webhook verify token", "El que pongas en Meta al configurar el webhook")}
+    ${f("wa_app_secret", "App Secret de Meta", "Verifica la firma de los webhooks entrantes; déjalo vacío solo en pruebas", "password")}
+    ${f("otp_global_10min", "Tope global de OTPs por 10 min", "Anti-bombardeo. Súbelo (p. ej. 100) la semana del lanzamiento", "number")}
+    ${f("tipo_cambio_usd", "Tipo de cambio USD→MXN", `Para el botón 💎 Precio de la cola. Se actualiza SOLO una vez al día (open.er-api.com)${CFG.tipo_cambio_at ? ` — último refresco: ${fecha(CFG.tipo_cambio_at)}` : ""}. Si lo corriges a mano, tu valor vale hasta el siguiente refresco`, "number")}
+    <label class="field"><span>Plantillas de Meta aprobadas (JSON)</span>
+      <textarea id="cfg-wa_templates" rows="4" spellcheck="false"
+        placeholder='{"otp":{"name":"otp_login","lang":"es_MX","tipo":"auth"},"recordatorio_pago":{"name":"recordatorio_pago","lang":"es_MX"}}'>${esc(CFG.wa_templates ?? "")}</textarea>
+      <div class="hint">Mapa plantilla→template de Meta (cuerpos recomendados en DEPLOY.md §6). Vacío = solo texto libre (requiere ventana de 24 h abierta).</div>
+    </label>
+    <label class="field"><span>Avisos que quiero mandar yo</span>
+      <div id="cfg-wa_manual" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:6px 14px;margin-top:4px">
+        ${AVISOS.map(([k, etiqueta]) => `
+          <label style="display:flex;gap:7px;align-items:center;font-weight:400;font-size:.88rem">
+            <input type="checkbox" value="${k}" style="width:auto;transform:scale(1.1)"
+              ${(CFG.wa_manual || "").split(",").map((s) => s.trim()).includes(k) ? "checked" : ""}>
+            <span>${esc(etiqueta)}</span>
+          </label>`).join("")}
+      </div>
+      <div class="hint">Los marcados nunca salen solos, ni en modo Cloud API: se quedan en 💬 WhatsApp con su botón para que los revises y los mandes tú.</div>
+    </label>
+    <label class="field"><span>Cómo se entrega el código de acceso</span>
+      <select id="cfg-login_invertido">
+        <option value="true" ${CFG.login_invertido ? "selected" : ""}>El usuario nos manda el código (no requiere verificar el negocio)</option>
+        <option value="false" ${CFG.login_invertido ? "" : "selected"}>Se lo mandamos nosotros (requiere la plantilla otp_login aprobada)</option>
+      </select>
+      <div class="hint">Meta solo abre las plantillas de autenticación a negocios verificados. Mientras no lo estés, deja la primera opción: el usuario envía un WhatsApp con su código desde un botón y entra solo.</div>
+    </label>
+    <label class="field"><span>Modo desarrollo</span>
+      <select id="cfg-dev_mode">
+        <option value="true" ${CFG.dev_mode ? "selected" : ""}>ON — muestra códigos OTP en pantalla</option>
+        <option value="false" ${!CFG.dev_mode ? "selected" : ""}>OFF (producción)</option>
+      </select>
+    </label>
+    <button class="btn" id="btn-guardar-cfg">Guardar configuración</button>
+  </div>
+
+  <div class="card">
+    <h2>Usuarios</h2>
+    <div class="row">
+      <input type="text" id="u-buscar" placeholder="Teléfono o alias" style="flex:1">
+      <button class="btn sm sec" id="btn-u-buscar">Buscar</button>
+    </div>
+    <div id="u-res"></div>
+  </div>
+
+  <div class="card">
+    <h2>🧠 Asesor de subastas</h2>
+    <p class="muted">Tu módulo privado: inventario, precios de mercado al día y la estrategia
+    aplicada — qué soltar, a cuánto y cuándo. Solo el root lo ve.</p>
+    <a class="btn sm" href="/asesor.html">Abrir el asesor</a>
+  </div>
+
+  <div class="card" style="border-color:var(--accent)">
+    <h2>🧹 Empezar limpio para el lanzamiento</h2>
+    <p class="muted">Borra <b>todas</b> las subastas con sus pujas, órdenes y payouts, vacía la
+    bandeja de WhatsApp y la de soporte, y devuelve la numeración a <b>#001</b> — para que el
+    grupo no se encuentre tus pruebas ni la primera subasta real salga con el número 9.</p>
+    <p class="muted">No toca usuarios ni configuración: sigues siendo moderador y tus CLABEs,
+    plantillas y horarios se quedan como están.</p>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="reset-confirmar" placeholder="Escribe BORRAR TODO" style="flex:1;min-width:160px">
+      <button class="btn warn" id="btn-reset">Borrar y empezar en #001</button>
+    </div>
+  </div>`;
+
+  document.getElementById("btn-reset").onclick = async () => {
+    const txt = document.getElementById("reset-confirmar").value.trim();
+    if (txt !== "BORRAR TODO") { toast("Escribe BORRAR TODO en la casilla para confirmar.", true); return; }
+    if (!confirm("Se borran TODAS las subastas, pujas, órdenes y payouts, y la numeración vuelve a #001.\n\nEsto NO se puede deshacer.")) return;
+    try {
+      const r = await api("/api/x/mod/reset-lanzamiento", { confirmar: txt });
+      toast(`Listo: ${r.subastas} subastas, ${r.ordenes} órdenes y ${r.pujas} pujas borradas. Numeración en #001 ✓`);
+      document.getElementById("reset-confirmar").value = "";
+      cargarConfig();
+    } catch (err) { toast(errMsg(err), true); }
+  };
+
+  const bp = document.getElementById("btn-pausar");
+  if (bp) bp.onclick = async () => {
+    if (!confirm("¿Activar pausa? Se avisará por WhatsApp a todas las órdenes activas.")) return;
+    const rea = document.getElementById("pausa-reapertura").value;
+    try {
+      await api("/api/x/mod/pausa", {
+        activar: true,
+        reapertura: rea ? mxLocalToISO(rea) : "",
+        aviso: document.getElementById("pausa-aviso").value,
+      });
+      toast("Pausa activada ⏸️"); cargarConfig();
+    } catch (err) { toast(errMsg(err), true); }
+  };
+  const br = document.getElementById("btn-reanudar");
+  if (br) br.onclick = async () => {
+    if (!confirm("¿Reanudar? Los plazos activos se recorren por el tiempo pausado y se avisa a todos.")) return;
+    try { await api("/api/x/mod/pausa", { activar: false }); toast("Operación reanudada ▶️"); cargarConfig(); }
+    catch (err) { toast(errMsg(err), true); }
+  };
+
+  document.getElementById("btn-guardar-cfg").onclick = async () => {
+    const body = {};
+    for (const k of ["clabe_pago", "cuenta_pago", "banco_pago", "titular_pago", "horario_red_rabbit", "base_url",
+                     "soporte_phone", "contacto_phone", "canal_url", "wa_phone_id", "wa_token", "wa_verify_token", "wa_app_secret"]) {
+      body[k] = document.getElementById("cfg-" + k).value.trim();
+    }
+    // La CLABE y los teléfonos se limpian a solo dígitos (la gente los escribe
+    // con espacios/guiones) y se validan con un mensaje claro.
+    body.clabe_pago = body.clabe_pago.replace(/\D/g, "");
+    body.cuenta_pago = body.cuenta_pago.replace(/\D/g, "");
+    body.soporte_phone = body.soporte_phone.replace(/\D/g, "");
+    body.contacto_phone = body.contacto_phone.replace(/\D/g, "");
+    if (body.clabe_pago && body.clabe_pago.length !== 18) {
+      toast("La CLABE debe tener exactamente 18 dígitos.", true); return;
+    }
+    if (body.soporte_phone && body.soporte_phone.length !== 10) {
+      toast("El número de soporte debe tener 10 dígitos.", true); return;
+    }
+    if (body.contacto_phone && body.contacto_phone.length !== 10) {
+      toast("Tu WhatsApp de contacto debe tener 10 dígitos.", true); return;
+    }
+    body.resumen_diario = document.getElementById("cfg-resumen_diario").value === "true";
+    body.whatsapp_mode = document.getElementById("cfg-whatsapp_mode").value;
+    body.dev_mode = document.getElementById("cfg-dev_mode").value === "true";
+    body.login_invertido = document.getElementById("cfg-login_invertido").value === "true";
+    body.otp_global_10min = parseInt(document.getElementById("cfg-otp_global_10min").value, 10) || 30;
+    body.tipo_cambio_usd = parseFloat(document.getElementById("cfg-tipo_cambio_usd").value) || 18.5;
+    const tpls = document.getElementById("cfg-wa_templates").value.trim();
+    if (tpls) {
+      try { JSON.parse(tpls); } catch (_) { toast("El JSON de plantillas no es válido.", true); return; }
+    }
+    body.wa_templates = tpls;
+    body.wa_manual = [...document.querySelectorAll("#cfg-wa_manual input:checked")]
+      .map((c) => c.value).join(",");
+    try {
+      await pb.send("/api/x/mod/config", { method: "PATCH", body });
+      toast("Configuración guardada ✓");
+      cargarInfo();
+    } catch (err) { toast(errMsg(err), true); }
+  };
+
+  document.getElementById("btn-u-buscar").onclick = buscarUsuario;
+}
+
+async function buscarUsuario() {
+  const q = document.getElementById("u-buscar").value.trim();
+  if (!q) return;
+  const res = document.getElementById("u-res");
+  // Listar la colección de usuarios es root-only: esta ruta devuelve, al Red
+  // Rabbit, solo a quienes han operado en sus zonas.
+  const users = { items: (await api(`/api/x/mod/usuarios/buscar?q=${encodeURIComponent(q)}`)).usuarios || [] };
+  if (!users.items.length) { res.innerHTML = `<p class="muted">Sin resultados en tus zonas.</p>`; return; }
+  res.innerHTML = users.items.map((u) => `
+    <div class="card flat">
+      <div class="row spread">
+        <span><b>${esc(u.alias)}</b> · ${esc(u.phone)} ${u.rol === "root" ? '<span class="badge rojo">ROOT</span>' : u.rol === "moderador" ? '<span class="badge info">RED RABBIT</span>' : ""}
+          ${u.estado === "ban" ? '<span class="badge rojo">BAN</span>' : ""}
+          ${u.estado === "suspendido" ? `<span class="badge warn">susp. hasta ${fecha(u.suspendido_hasta)}</span>` : ""}</span>
+        <small class="muted">strikes ${u.strikes}/3 · vend ${u.strikes_vendedor}</small>
+      </div>
+      <div class="btnrow">
+        ${u.rol === "root" ? "" /* al root no se le toca desde el panel */ :
+          u.rol === "moderador" ? accion("Quitar moderador", () => opUsuario(u.id, { rol: "miembro" }), "sec") :
+          accion("Hacer moderador Red Rabbit", () => opUsuario(u.id, { rol: "moderador" }), "sec")}
+        ${u.rol === "moderador" ? accion(
+          (u.zonas_moderadas || []).length ? `🗺️ Zonas (${u.zonas_moderadas.length})…` : "⚠️ Sin zonas — asignar…",
+          () => zonasDeModerador(u), "sec") : ""}
+        ${u.estado !== "ban" ? accion("🚫 Ban (pujas fantasma)", async () => {
+            if (!confirm("Ban definitivo por número. ¿Seguro?")) return;
+            await opUsuario(u.id, { estado: "ban" });
+            mostrarPosiciones(u.id); // audit: banear no debe dejar escombros invisibles
+          }, "sec") :
+          accion("Quitar ban", () => opUsuario(u.id, { estado: "activo" }), "sec")}
+        ${u.estado === "suspendido" ? accion("Levantar suspensión", () => opUsuario(u.id, { estado: "activo" }), "sec") : ""}
+        ${accion("✏️ Strikes…", () => corregirStrikes(u, "strikes"), "sec")}
+        ${accion("✏️ Strikes vendedor…", () => corregirStrikes(u, "strikes_vendedor"), "sec")}
+        ${accion("📱 Cambiar número…", () => cambiarNumero(u), "sec")}
+        ${accion("📋 Historial", () => verHistorialUsuario(u), "sec")}
+        ${accion("🗑️ Anonimizar (ARCO)…", () => anonimizarUsuario(u), "sec")}
+      </div>
+      <div id="uhist-${u.id}"></div>
+    </div>`).join("") || `<p class="muted">Sin resultados.</p>`;
+}
+
+// Ficha con el historial completo del usuario (audit "Después" 33): decidir
+// bans/strikes con contexto, no a ciegas
+async function verHistorialUsuario(u) {
+  const cont = document.getElementById("uhist-" + u.id);
+  if (cont.dataset.abierto) { cont.innerHTML = ""; cont.dataset.abierto = ""; return; }
+  cont.dataset.abierto = "1";
+  cont.innerHTML = `<p class="muted">Cargando…</p>`;
+  try {
+    // Se expande la CONTRAPARTE de cada orden (en una compra, el vendedor; en
+    // una venta, el comprador): sin eso, el historial decía qué carta y cuánto,
+    // pero no con quién — y "con quién" es justo lo que hace falta para
+    // resolver un pleito o cobrar por WhatsApp sin ir a buscar la orden.
+    const [compras, ventas, subastas, payouts] = await Promise.all([
+      pb.collection("orders").getFullList({ filter: `comprador = "${u.id}"`, sort: "-created", expand: "auction,vendedor" }),
+      pb.collection("orders").getFullList({ filter: `vendedor = "${u.id}"`, sort: "-created", expand: "auction,comprador" }),
+      pb.collection("auctions").getFullList({ filter: `vendedor = "${u.id}"`, sort: "-created" }),
+      pb.collection("payouts").getFullList({ filter: `beneficiario = "${u.id}"`, sort: "-created" }),
+    ]);
+    // El payout de venta dice en qué va SU dinero: existe cuando la orden se
+    // entregó (se liberó) y su status dice si ya se le pagó. Se indexa por
+    // orden quedándose con el más reciente (un "deshacer entrega" deja el
+    // viejo cancelado y la re-entrega crea otro).
+    const pVenta = {};
+    for (const p of payouts) if (p.tipo === "venta" && !pVenta[p.order]) pVenta[p.order] = p;
+
+    // El nombre de la carta lleva al expediente de esa subasta (solo root)
+    const carta = (o) => {
+      const a = o.expand?.auction;
+      return a ? `<span class="num-chip">${numFmt(a.numero)}</span> ${ligaSubasta(a)}` : "—";
+    };
+    // Compras = lo que hay que COBRARLE. La deuda real es solo lo pendiente
+    // de pago (impago/disputa siguen su propio camino y ya traen badge rojo).
+    // La contraparte con su liga: un clic lleva a SU ficha, que es lo que uno
+    // quiere hacer justo después de ver con quién fue el trato.
+    const conQuien = (persona, etiqueta) => persona
+      ? `<small class="muted">${etiqueta} ${ligaUsuario(persona)}</small>`
+      : `<small class="muted">${etiqueta} —</small>`;
+
+    // El mismo desglose del expediente, pero por renglón: cómo se cobró y qué
+    // reloj sigue corriendo. Sin esto había que abrir orden por orden para
+    // saber si un adeudo venía de un SPEI o de efectivo, y cuándo vence.
+    const viaTexto = (m) => (m === "efectivo" ? "💵 efectivo" : m === "spei" ? "🏦 SPEI" : "");
+    const comoEntro = (o) => (o.pagada_at
+      ? `<small class="muted"> · ${viaTexto(o.metodo) || "pagada"} el ${fecha(o.pagada_at)}</small>`
+      : "");
+    // El plazo que sigue vivo, que es el único que importa mirar
+    const plazoVivo = (o) => {
+      const p = o.status === "esperando_carton" && o.carton_deadline ? ["cartón", o.carton_deadline]
+        : o.status === "pendiente_pago" && o.pay_deadline ? ["pago", o.pay_deadline]
+          : o.status === "pagada" && o.recoleccion_deadline ? ["recoger", o.recoleccion_deadline]
+            : null;
+      if (!p) return "";
+      const vencido = parseDT(p[1]) && parseDT(p[1]).getTime() < Date.now();
+      return `<br><small class="${vencido ? "" : "muted"}" ${vencido ? 'style="color:var(--rojo,var(--accent))"' : ""}>
+        ⏳ ${p[0]} antes del ${fecha(p[1])}${vencido ? " (VENCIDO)" : ""}${o.prorroga ? " · con prórroga" : ""}</small>`;
+    };
+
+    const lineaCompra = (o) => `<div class="row spread" style="padding:5px 0;border-bottom:1px solid var(--line);font-size:.86rem">
+      <span>${carta(o)}<br>${conQuien(o.expand?.vendedor, "se la compró a")}${plazoVivo(o)}</span>
+      <span>${mxn(o.monto_final)} ${badgeOrden(o.status)}${comoEntro(o)}
+        ${o.entregada_at ? `<small class="muted"> · entregada ${fecha(o.entregada_at)}</small>` : ""}</span></div>`;
+    const porCobrar = compras.filter((o) => o.status === "pendiente_pago")
+      .reduce((s, o) => s + (o.monto_final || 0), 0);
+
+    // Ventas = lo que hay que PAGARLE. El neto (remate − comisión) va en
+    // ámbar a propósito: los badges verdes hablan del comprador (pagó,
+    // recogió), no de si al vendedor ya le tocó lo suyo — y en la misma fila
+    // se confundían.
+    const lineaVenta = (o) => {
+      const p = pVenta[o.id];
+      const neto = o.payout_vendedor || (o.monto_final - (o.comision || 0));
+      const chip = p
+        ? (p.status === "pendiente" ? `<span class="badge warn">💸 por pagarle</span>`
+          : p.status === "pagado" ? `<span class="badge">ya se le pagó ✓</span>` : "")
+        : (["esperando_carton", "pendiente_pago", "pagada", "en_disputa"].includes(o.status)
+          ? `<span class="badge">se libera al entregar</span>` : "");
+      // Cómo se le pagó a ÉL (la salida), no cómo pagó el comprador
+      // Las dos mitades del dinero en una venta: cómo COBRAMOS del comprador y
+      // cómo le PAGAMOS a él. Verlas juntas es lo que evita el "¿ya le pagué?"
+      const entro = o.pagada_at
+        ? `cobrado ${viaTexto(o.metodo) || ""} el ${fecha(o.pagada_at)}`
+        : "sin cobrar todavía";
+      const salio = p && p.status === "pagado" && p.pagado_at
+        ? ` · pagado ${viaTexto(p.pagado_via)} el ${fecha(p.pagado_at)}` : "";
+      return `<div class="row spread" style="padding:5px 0;border-bottom:1px solid var(--line);font-size:.86rem">
+        <span>${carta(o)}<br>${conQuien(o.expand?.comprador, "se la compró")}${plazoVivo(o)}</span>
+        <span>${mxn(o.monto_final)} <span class="muted">− ${mxn(o.comision || 0)} com.</span> =
+          <b style="color:var(--warn)">${mxn(neto)}</b> ${badgeOrden(o.status)} ${chip}
+          <br><small class="muted">${entro}${salio}</small></span></div>`;
+    };
+    const porPagar = payouts.filter((p) => p.tipo === "venta" && p.status === "pendiente")
+      .reduce((s, p) => s + (p.monto || 0), 0);
+    // Reembolsos y garantías pendientes también son dinero que se le debe,
+    // aunque no vengan de una venta suya.
+    const otrosPend = payouts.filter((p) => p.tipo !== "venta" && p.status === "pendiente")
+      .reduce((s, p) => s + (p.monto || 0), 0);
+
+    const totalLinea = (txt, monto, color) => `<div class="row spread" style="padding:6px 0;font-size:.9rem">
+      <b>${txt}</b><b style="color:${color}">${mxn(monto)}</b></div>`;
+
+    cont.innerHTML = `<div class="card flat" style="margin-top:8px;background:var(--surface-2)">
+      <p class="muted" style="font-size:.82rem">Miembro desde ${fecha(u.created)} · ${subastas.length} subastas · ${compras.length} compras · ${ventas.length} ventas</p>
+      ${compras.length ? `<b style="font-size:.85rem">💰 Compras — por cobrarle</b>${compras.map(lineaCompra).join("")}
+        ${porCobrar ? totalLinea("Nos debe (pendiente de pago)", porCobrar, "var(--accent)")
+          : `<p class="muted" style="font-size:.82rem;margin:4px 0 10px">No hay nada que cobrarle: sin compras pendientes de pago.</p>`}` : ""}
+      ${ventas.length ? `<b style="font-size:.85rem">💸 Ventas — por pagarle</b>${ventas.map(lineaVenta).join("")}
+        ${porPagar ? totalLinea("Se le debe (ventas entregadas sin pagarle)", porPagar, "var(--warn)")
+          : `<p class="muted" style="font-size:.82rem;margin:4px 0">No se le debe nada de ventas ahora mismo.</p>`}` : ""}
+      ${otrosPend ? totalLinea("Además, reembolsos/garantías pendientes de pagarle", otrosPend, "var(--warn)") : ""}
+      ${!compras.length && !ventas.length ? '<span class="muted">Sin órdenes todavía.</span>' : ""}
+    </div>`;
+  } catch (err) {
+    cont.innerHTML = `<p class="muted">${esc(errMsg(err))}</p>`;
+  }
+}
+
+async function opUsuario(id, body) {
+  try {
+    await api(`/api/x/mod/usuarios/${id}/actualizar`, body);
+    toast("Actualizado ✓");
+    buscarUsuario();
+    // Las mismas acciones viven en dos pestañas; se refresca la que esté abierta
+    if (tabActual === "usuarios") cargarUsuarios();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// Al banear: qué deja vivo (liderazgos, ventas, órdenes) para resolverlo YA
+async function mostrarPosiciones(id) {
+  try {
+    const p = await api(`/api/x/mod/usuarios/${id}/posiciones`);
+    const n = p.vendiendo.length + p.liderando.length + p.ordenes_abiertas.length;
+    if (!n) return;
+    alert("OJO — este usuario deja posiciones vivas:\n" +
+      (p.liderando.length ? `• Va GANANDO: ${p.liderando.map((x) => "#" + x.numero).join(", ")} (si cierra, habrá impago seguro)\n` : "") +
+      (p.vendiendo.length ? `• Vendiendo: ${p.vendiendo.map((x) => (x.numero ? "#" + x.numero : x.titulo)).join(", ")}\n` : "") +
+      (p.ordenes_abiertas.length ? `• Órdenes abiertas: ${p.ordenes_abiertas.map((x) => "#" + x.numero + " (" + x.status + ", " + x.rol + ")").join(", ")}\n` : "") +
+      "Resuélvelas ahora (cancelar subasta / cancelar orden) para no dejar escombros.");
+  } catch (_) { /* opcional */ }
+}
+
+// Un moderador solo opera las zonas que tenga marcadas (fase 2 de multi-zona).
+// Sin ninguna marcada no ve nada: la posicion segura por defecto.
+async function zonasDeModerador(u) {
+  const zonas = await pb.collection("zonas").getFullList({ sort: "orden" });
+  if (!zonas.length) { toast("No hay zonas dadas de alta.", true); return; }
+  const suyas = new Set(u.zonas_moderadas || []);
+  const lista = zonas
+    .map((z, i) => `${i + 1}) ${suyas.has(z.id) ? "[x]" : "[ ]"} ${z.nombre} — ${z.tienda}`)
+    .join("\n");
+  const resp = prompt(
+    `Zonas que modera ${u.alias}:\n\n${lista}\n\n` +
+    `Escribe los números que debe administrar, separados por coma (vacío = ninguna):`,
+    zonas.map((z, i) => suyas.has(z.id) ? String(i + 1) : "").filter(Boolean).join(","));
+  if (resp === null) return;
+  const idx = resp.split(",").map((n) => parseInt(n.trim(), 10)).filter((n) => n >= 1 && n <= zonas.length);
+  const ids = [...new Set(idx)].map((n) => zonas[n - 1].id);
+  await opUsuario(u.id, { zonas_moderadas: ids });
+  toast(ids.length ? `${u.alias} administra ${ids.length} zona(s)` : `${u.alias} se quedo sin zonas`);
+}
+
+async function cambiarNumero(u) {
+  const v = prompt(`Nuevo número de WhatsApp (10 dígitos) para ${u.alias}:`, u.phone || "");
+  if (v === null) return;
+  const ph = v.replace(/\D/g, "");
+  if (ph.length !== 10) { toast("El número va a 10 dígitos.", true); return; }
+  opUsuario(u.id, { phone: ph });
+}
+
+async function anonimizarUsuario(u) {
+  if (!confirm(`ARCO: se borran alias, CLABE y teléfono de ${u.alias}, se purgan sus mensajes y quedan solo montos/estados de operaciones concluidas. NO SE PUEDE DESHACER. ¿Continuar?`)) return;
+  try {
+    await api(`/api/x/mod/usuarios/${u.id}/anonimizar`, {});
+    toast("Cuenta anonimizada ✓");
+    buscarUsuario();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+// Corrección de strikes (p. ej. uno mal puesto que hay que deshacer)
+function corregirStrikes(u, campo) {
+  const actual = u[campo] || 0;
+  const v = prompt(`Nuevo valor de ${campo === "strikes" ? "strikes de comprador" : "strikes de vendedor"} para ${u.alias} (actual: ${actual}):`, actual);
+  if (v === null) return;
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || n < 0) { toast("Número inválido.", true); return; }
+  opUsuario(u.id, { [campo]: n });
+}
+
+// Aviso sonoro corto para novedades del panel
+function beep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination);
+    o.frequency.value = 880; g.gain.value = 0.06;
+    o.start(); o.stop(ctx.currentTime + 0.18);
+    setTimeout(() => ctx.close(), 400);
+  } catch (_) { /* sin audio hasta que el usuario interactúe */ }
+}
+
+// ================= tabs =================
+
+iniciar("mod", async () => {
+  if (!logueado()) { irLogin(); return; }
+  if (!esMod()) {
+    document.querySelector("main").innerHTML = `<div class="empty" style="margin-top:60px"><div class="big">🔒</div>Solo moderación.</div>`;
+    return;
+  }
+  // El Config (tokens, webhooks, reset) es del dueño: a los moderadores
+  // Red Rabbit ni se les pide ni se les enseña esa pestaña.
+  if (esRoot()) {
+    CFG = await api("/api/x/mod/config");
+    document.getElementById("tab-asesor").hidden = false;
+  } else {
+    CFG = null;
+    const bc = document.querySelector('#navmod button[data-tab="config"]');
+    if (bc) bc.remove();
+    const bz = document.querySelector('#navmod button[data-tab="zonas"]');
+    if (bz) bz.remove(); // dar de alta tiendas es del dueño
+    // La bandeja de WhatsApp también es del dueño: ahí se ven teléfonos y
+    // conversaciones de TODAS las zonas, y un mensaje entrante no dice de qué
+    // tienda viene, así que no hay forma honesta de repartirla.
+    const bw = document.querySelector('#navmod button[data-tab="whats"]');
+    if (bw) bw.remove();
+    // El expediente enseña teléfonos, CLABEs y quién cobró de TODAS las zonas:
+    // es root puro. Se quita la pestaña, pero el candado de verdad está en el
+    // servidor (403), no aquí.
+    const be = document.querySelector('#navmod button[data-tab="expediente"]');
+    if (be) be.remove();
+    document.getElementById("tab-asesor").remove();
+  }
+
+  const loaders = {
+    cola: cargarCola, ordenes: cargarOrdenes, entrega: () => pintarEntrega(),
+    pagos: cargarPagos, usuarios: cargarUsuarios, expediente: cargarExpediente,
+    whats: cargarWhats, zonas: cargarZonas, config: cargarConfig,
+  };
+  document.querySelectorAll("#navmod button[data-tab]").forEach((b) => {
+    b.onclick = () => {
+      pararCamara(); // nunca dejar getUserMedia encendido al cambiar de pestaña
+      tabActual = b.dataset.tab;
+      document.querySelectorAll("#navmod button[data-tab]").forEach((x) => x.classList.toggle("active", x === b));
+      for (const s of Object.keys(loaders)) document.getElementById("tab-" + s).hidden = s !== tabActual;
+      loaders[tabActual]();
+      // En el teléfono el menú se cierra al elegir; el botón se queda diciendo
+      // en qué sección estás, que es la mitad de para qué sirve.
+      document.getElementById("nav-actual").textContent = b.textContent.trim().replace(/\s+\d+$/, "");
+      cerrarMenu();
+    };
+  });
+
+  // Menú de hamburguesa (solo se ve en pantallas angostas; el CSS decide).
+  const nav = document.getElementById("navmod");
+  const btnNav = document.getElementById("nav-toggle");
+  function cerrarMenu() {
+    nav.classList.remove("abierto");
+    btnNav.setAttribute("aria-expanded", "false");
+  }
+  btnNav.onclick = () => {
+    const abierto = nav.classList.toggle("abierto");
+    btnNav.setAttribute("aria-expanded", abierto ? "true" : "false");
+  };
+  // Tocar fuera lo cierra: en un teléfono, un menú abierto tapa media pantalla
+  // y no hay tecla Escape a la mano.
+  document.addEventListener("click", (ev) => {
+    if (nav.classList.contains("abierto") && !nav.contains(ev.target)) cerrarMenu();
+  });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") cerrarMenu(); });
+
+  // Un grupo puede quedarse SIN botones (al Red Rabbit se le quitan Config,
+  // Tiendas, WhatsApp y Expediente): sin esto quedaba su línea separadora
+  // colgando en escritorio y un encabezado huérfano en el teléfono.
+  document.querySelectorAll("#navmod .ngrupo").forEach((g) => {
+    if (!g.querySelector("button, a:not([hidden])")) g.hidden = true;
+  });
+
+  // Deep link desde una subasta cerrada: /mod.html#exp=<id de la subasta>.
+  // Va en HASH y no en query porque el service worker cachea por URL y el
+  // fragmento ni siquiera viaja al servidor. Si el hash no valida o quien
+  // mira no es root, se cae a la Cola de siempre SIN error: la liga la puede
+  // pegar cualquiera, y una pestaña vacía o un toast rojo parecerían una falla
+  // de la app en vez de un permiso que falta.
+  const hash = String(location.hash || "").replace("#", "");
+  const mExp = /^exp=([a-zA-Z0-9]{1,20})$/.exec(hash);
+  if (mExp && esRoot()) {
+    // El click ya corre el loader, que pinta el buscador y con él #exp-ficha;
+    // por eso aquí basta abrir la ficha y no hace falta esperar a nada (el
+    // polling de verUsuario solo se necesita cuando hay que aguardar una fila
+    // de una lista que se carga sola).
+    document.querySelector('#navmod button[data-tab="expediente"]').click();
+    abrirExpediente({ auction: mExp[1] });
+  } else {
+    pintarEntrega();
+    cargarCola();
+  }
+  // contadores de fondo (la bandeja es root-only: al Red Rabbit ni se le pide)
+  if (esRoot()) cargarWhats();
+
+  // Bandeja viva (audit B5): el panel avisa solo — badges, título y beep.
+  // Los OTP expiran en 10 min; nadie debe tener que acordarse de refrescar.
+  let _prevPend = -1, _prevCola = -1;
+  async function pollNovedades() {
+    try {
+      const [t, s, c] = await Promise.all([
+        esRoot() ? pb.collection("tasks").getList(1, 1, { filter: "status = 'pendiente' || status = 'error'" }) : { totalItems: 0 },
+        esRoot() ? pb.collection("soporte").getList(1, 1, { filter: "atendido = false" }) : { totalItems: 0 },
+        pb.collection("auctions").getList(1, 1, { filter: "status = 'enviada'" }),
+      ]);
+      const pend = t.totalItems + s.totalItems;
+      const nCola = c.totalItems;
+      const bw = document.getElementById("n-whats");
+      bw.hidden = pend === 0; bw.textContent = pend;
+      const bc = document.getElementById("n-cola");
+      bc.hidden = nCola === 0; bc.textContent = nCola;
+      document.title = (pend + nCola > 0 ? `(${pend + nCola}) ` : "") + "Panel — Subastas de Cartón";
+      if (_prevPend >= 0 && pend > _prevPend) {
+        beep(); toast("📨 Nuevo pendiente de WhatsApp o soporte");
+        if (tabActual === "whats") cargarWhats();
+      }
+      if (_prevCola >= 0 && nCola > _prevCola) {
+        beep(); toast("🃏 Nueva subasta en la cola");
+        if (tabActual === "cola") cargarCola();
+      }
+      _prevPend = pend; _prevCola = nCola;
+    } catch (_) { /* sin red; reintenta al siguiente tick */ }
+  }
+  setInterval(pollNovedades, 45000);
+  pollNovedades();
+});
+</script>
+</body>
+</html>

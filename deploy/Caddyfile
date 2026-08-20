@@ -1,0 +1,29 @@
+# HTTP/3 (QUIC sobre UDP 443) APAGADO A PROPOSITO. El 18/ago/2026 varios
+# usuarios no podian entrar por las noches. Los registros de Caddy de 5 dias:
+# de 3577 conexiones por HTTP/3, 1587 murieron con errores de red (44%) —
+# incluido "Network blackhole detected", que es el propio Chrome avisando que
+# el camino UDP se traga los paquetes—; de 2726 por HTTP/2 sobre TCP, murieron
+# CERO. Las redes mexicanas de casa (CGNAT) estrangulan UDP en la hora pico de
+# la noche, y como la cabecera Alt-Svc pedia QUIC por 30 dias, el navegador
+# seguia insistiendo aunque el usuario cambiara de wifi a datos. Sin este
+# bloque el problema vuelve.
+#
+# OJO: el puerto UDP 443 se deja ABIERTO en ufw a proposito. Sin nadie
+# escuchando, el kernel responde "puerto inalcanzable" y el navegador se pasa
+# a TCP al instante; si se cerrara en el firewall, los paquetes se perderian
+# en silencio y volveria justo el agujero negro que se acaba de tapar.
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+subastas.entropy.com.mx {
+	reverse_proxy 127.0.0.1:8090
+	encode gzip
+
+	@app {
+		path *.html *.js *.css /
+	}
+	header @app Cache-Control "no-cache"
+}

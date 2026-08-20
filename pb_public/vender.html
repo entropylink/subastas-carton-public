@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Vender — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+  <style>
+    .previews { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .previews .pv { position: relative; }
+    .previews img { width: 76px; height: 76px; object-fit: cover; border-radius: 9px; border: 1px solid var(--line); }
+    .previews .del {
+      position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%;
+      background: var(--accent); color: #fff; border: none; font-size: .8rem; cursor: pointer; line-height: 1;
+    }
+  </style>
+</head>
+<body>
+<main class="container" style="max-width:560px">
+  <div class="card" style="margin-top:16px">
+    <h1 id="titulo-pag">Enviar cartón a subasta</h1>
+    <p class="muted">Llena el formulario; la moderación lo revisa y al aprobarse se publica con el formato del grupo (regla 2).</p>
+    <div id="nota-mod"></div>
+
+    <form id="form">
+      <label class="field"><span>Título / cartón</span>
+        <input type="text" id="titulo" maxlength="120" required placeholder="Charizard Base Set Unlimited">
+      </label>
+
+      <label class="field"><span>Fotos (2–8, se comprimen solas)</span>
+        <input type="file" id="fotos" accept="image/*" multiple>
+        <div class="hint">Con luz, de frente y de reverso; acércate a los detalles que menciones.</div>
+      </label>
+      <div class="previews" id="previews"></div>
+
+      <label class="field"><span>Fecha y hora de término</span>
+        <input type="datetime-local" id="ends" required>
+        <div class="hint">Hora del centro de México. Tip: 8–11 pm cierra mejor.</div>
+      </label>
+
+      <div class="row">
+        <label class="field" style="flex:1"><span>Monto de inicio (MXN)</span>
+          <input type="number" id="inicio" min="1" step="1" required placeholder="30" inputmode="numeric">
+        </label>
+        <label class="field" style="flex:1"><span>Puja mínima (incremento)</span>
+          <input type="number" id="incremento" min="1" step="1" required placeholder="5" inputmode="numeric">
+          <div class="hint">De cuánto en cuánto sube. Con inicio $30 e incremento $5, las pujas válidas serán $30, $35, $40…</div>
+        </label>
+      </div>
+
+      <label class="field"><span>Estado</span>
+        <select id="estado" required>
+          <option value="">Elige…</option>
+          <option>NM</option><option>LP</option><option>MP</option><option>HP</option>
+          <option>DMG</option><option>Played</option><option>Sealed</option><option>Otro</option>
+        </select>
+      </label>
+
+      <label class="field"><span>Notas (opcional)</span>
+        <textarea id="notas" maxlength="500" placeholder="Whitening leve, ver foto 3"></textarea>
+      </label>
+
+      <button class="btn block" id="btn-enviar">Enviar a moderación</button>
+      <p class="hint center">Al venderse: recibes el 92 % del remate cuando el cartón se entrega (regla 8).
+      Tienes 7 días para llevarlo al Red Rabbit después del cierre (regla 9).</p>
+    </form>
+  </div>
+</main>
+
+<script>
+let archivos = [];   // File[] ya comprimidos
+let editando = null; // record si ?edit=
+
+async function comprimir(file) {
+  const img = await new Promise((res, rej) => {
+    const i = new Image();
+    i.onload = () => res(i);
+    i.onerror = rej;
+    i.src = URL.createObjectURL(file);
+  });
+  const MAX = 1600;
+  let { width: w, height: h } = img;
+  if (Math.max(w, h) > MAX) {
+    const k = MAX / Math.max(w, h);
+    w = Math.round(w * k); h = Math.round(h * k);
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = w; canvas.height = h;
+  canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+  URL.revokeObjectURL(img.src);
+  const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+  return new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" });
+}
+
+function pintarPreviews() {
+  const cont = document.getElementById("previews");
+  cont.innerHTML = archivos.map((f, i) => `
+    <div class="pv"><img src="${URL.createObjectURL(f)}"><button type="button" class="del" data-i="${i}">✕</button></div>
+  `).join("");
+  cont.querySelectorAll(".del").forEach((b) => {
+    b.onclick = () => { archivos.splice(+b.dataset.i, 1); pintarPreviews(); };
+  });
+}
+
+document.addEventListener("change", async (ev) => {
+  if (ev.target.id !== "fotos") return;
+  const nuevos = [...ev.target.files];
+  ev.target.value = "";
+  if (archivos.length + nuevos.length > 8) { toast("Máximo 8 fotos.", true); return; }
+  toast("Comprimiendo fotos…");
+  for (const f of nuevos) {
+    try {
+      archivos.push(await comprimir(f));
+    } catch (_) {
+      // HEIC en Android o imagen corrupta: subirla cruda reventaría el envío
+      // con un error críptico del servidor — mejor descartarla con aviso claro
+      toast(`"${f.name}" está en un formato que tu teléfono no pudo procesar. Sácale captura de pantalla o conviértela a JPG e inténtalo de nuevo.`, true);
+    }
+  }
+  pintarPreviews();
+});
+
+async function enviar(ev) {
+  ev.preventDefault();
+  if (!editando && archivos.length < 2) { toast("Sube al menos 2 fotos (frente y reverso).", true); return; }
+
+  const endsLocal = document.getElementById("ends").value;
+  if (!endsLocal) { toast("Falta la fecha de término.", true); return; }
+  const endsISO = mxLocalToISO(endsLocal); // siempre hora del centro de México
+
+  const fd = new FormData();
+  fd.append("titulo", document.getElementById("titulo").value.trim());
+  fd.append("ends_at", endsISO);
+  fd.append("monto_inicio", document.getElementById("inicio").value);
+  fd.append("incremento", document.getElementById("incremento").value);
+  fd.append("estado_carta", document.getElementById("estado").value);
+  fd.append("notas", document.getElementById("notas").value.trim());
+  fd.append("status", "enviada");
+  fd.append("vendedor", usuario().id);
+  for (const f of archivos) fd.append(editando ? "fotos+" : "fotos", f);
+
+  const btn = document.getElementById("btn-enviar");
+  btn.disabled = true;
+  try {
+    if (editando) {
+      await pb.collection("auctions").update(editando.id, fd);
+      toast("Corregida y reenviada a moderación ✓");
+    } else {
+      await pb.collection("auctions").create(fd);
+      toast("¡Enviada! La moderación la revisa y se publica ✓");
+      // Si vino del asesor, ahí queda marcada como listada sin tener que
+      // acordarse. Solo el dueño puede escribir esa colección; para
+      // cualquier otro esto no hace nada y no estorba.
+      const delAsesor = new URLSearchParams(location.search).get("asesor");
+      if (delAsesor) {
+        try { await pb.collection("asesor_cartas").update(delAsesor, { estado: "listada" }); }
+        catch (_) { /* no es del dueño, o ya no existe: da igual */ }
+      }
+    }
+    setTimeout(() => { location.href = "/cuenta.html#ventas"; }, 900);
+  } catch (err) {
+    toast(errMsg(err), true);
+    btn.disabled = false;
+  }
+}
+
+iniciar("vender", async () => {
+  if (!logueado()) { irLogin(); return; }
+  if (INFO.pausada) {
+    document.getElementById("form").innerHTML =
+      `<p class="empty">⏸️ La operación está en pausa: no se reciben subastas nuevas por ahora.</p>`;
+    return;
+  }
+  document.getElementById("form").onsubmit = enviar;
+
+  const params = new URLSearchParams(location.search);
+  const editId = params.get("edit");
+
+  // Precarga desde el asesor (módulo del dueño): trae el formulario ya
+  // calculado y solo faltan las fotos. Sin parámetros no cambia nada, y los
+  // campos siguen siendo editables — esto llena, no impone.
+  if (!editId && params.get("titulo")) {
+    const poner = (id, v) => { if (v) document.getElementById(id).value = v; };
+    poner("titulo", params.get("titulo"));
+    poner("inicio", params.get("inicio"));
+    poner("incremento", params.get("incremento"));
+    poner("estado", params.get("estado"));
+    poner("notas", params.get("notas"));
+    poner("ends", params.get("ends"));
+    document.getElementById("nota-mod").innerHTML =
+      `<div class="card flat" style="background:var(--info-soft);border-color:var(--info)">
+        🧠 Datos traídos del asesor. Revísalos y <b>sube las fotos</b>: es lo único que falta.</div>`;
+  }
+
+  if (editId) {
+    editando = await pb.collection("auctions").getOne(editId);
+    if (!["enviada", "rechazada"].includes(editando.status) || editando.vendedor !== usuario().id) {
+      toast("Esa subasta ya no se puede editar.", true);
+      setTimeout(() => location.href = "/cuenta.html#ventas", 900);
+      return;
+    }
+    document.getElementById("titulo-pag").textContent = "Corregir subasta";
+    if (editando.moderacion_nota) {
+      document.getElementById("nota-mod").innerHTML =
+        `<div class="card flat" style="background:var(--warn-soft);border-color:var(--warn)">
+          <b>Comentario de moderación:</b> ${esc(editando.moderacion_nota)}</div>`;
+    }
+    document.getElementById("titulo").value = editando.titulo;
+    document.getElementById("inicio").value = editando.monto_inicio;
+    document.getElementById("incremento").value = editando.incremento;
+    document.getElementById("estado").value = editando.estado_carta;
+    document.getElementById("notas").value = editando.notas || "";
+    document.getElementById("ends").value = isoToMxLocal(editando.ends_at);
+    if (editando.fotos && editando.fotos.length) {
+      document.getElementById("previews").innerHTML =
+        editando.fotos.map((f) => `<div class="pv"><img src="${fotoURL(editando, f, "300x300")}"></div>`).join("") +
+        `<div class="hint" style="align-self:center">Estas fotos se conservan; las nuevas se agregan.</div>`;
+    }
+  }
+});
+</script>
+</body>
+</html>

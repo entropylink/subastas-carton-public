@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Estadísticas — Subastas de Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+  <style>
+    table { width: 100%; border-collapse: collapse; font-size: .93rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .tile { flex: 1 1 130px; background: var(--surface-2); border-radius: 10px; padding: 12px; text-align: center; }
+    .tile b { display: block; font-size: 1.35rem; color: var(--accent); }
+  </style>
+</head>
+<body>
+<main class="container">
+  <h1 style="margin-top:16px">Estadísticas de la comunidad</h1>
+  <div id="cuerpo"><div class="empty">Cargando…</div></div>
+</main>
+
+<script>
+iniciar("stats", async () => {
+  const s = await pb.send("/api/x/stats", {});
+  const orden = ["Sealed", "NM", "LP", "MP", "HP", "DMG", "Played", "Otro"];
+  const conds = orden.filter((c) => s.por_condicion[c]);
+
+  const filas = conds.map((c) => {
+    const x = s.por_condicion[c];
+    return `<tr><td><span class="badge">${c}</span></td>
+      <td class="num">${x.n}</td>
+      <td class="num"><b>${mxn(x.promedio)}</b></td>
+      <td class="num">${mxn(x.max)}</td></tr>`;
+  }).join("");
+
+  const ultimas = (s.ultimas || []).map((u) => `
+    <tr><td>${numFmt(u.numero)} ${esc(u.titulo)}</td>
+      <td><span class="badge">${esc(u.condicion)}</span></td>
+      <td class="num"><b>${mxn(u.monto)}</b></td>
+      <td class="num"><small class="muted">${fecha(u.fecha)}</small></td></tr>`).join("");
+
+  document.getElementById("cuerpo").innerHTML = `
+  <div class="row" style="align-items:stretch">
+    <div class="tile">Subastas realizadas<b>${s.total_subastas}</b></div>
+    <div class="tile">Subastas activas<b>${s.subastas_activas}</b></div>
+    <div class="tile">Cartones entregados<b>${s.total_entregadas}</b></div>
+    <div class="tile">Volumen entregado<b>${mxn(s.total_monto)}</b></div>
+    ${s.ventas_total !== undefined ? `<div class="tile">Vendido (cobrado) 👑<b>${mxn(s.ventas_total)}</b><small class="muted">${s.ventas_n} ventas — solo tú lo ves</small></div>` : ""}
+  </div>
+  ${conds.length ? `
+  <div class="card">
+    <h2>Precio de remate por condición</h2>
+    <small class="muted">Solo ventas entregadas — el precio real al que la comunidad compra.</small>
+    <table style="margin-top:8px">
+      <tr><th>Condición</th><th class="num">Ventas</th><th class="num">Promedio</th><th class="num">Máximo</th></tr>
+      ${filas}
+    </table>
+  </div>` : `<div class="empty"><div class="big">📊</div>Las estadísticas aparecen con las primeras ventas entregadas.</div>`}
+  ${ultimas ? `
+  <div class="card">
+    <h2>Últimas entregas</h2>
+    <table>${ultimas}</table>
+  </div>` : ""}`;
+});
+</script>
+</body>
+</html>

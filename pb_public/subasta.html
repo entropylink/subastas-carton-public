@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c92a2a">
+  <title>Subasta — Cartón</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/lib/pocketbase.umd.js"></script>
+  <script src="/app.js"></script>
+  <script src="/background.js" defer></script>
+</head>
+<body>
+<main class="container">
+  <div id="cuerpo"></div>
+</main>
+
+<script>
+let A = null;       // subasta
+let fotoSel = 0;
+
+function pintar() {
+  const a = A;
+  const activa = a.status === "activa";
+  // Cierre caliente (audit): un re-render no debe borrar lo que el rival está
+  // tecleando ni robarle el foco en plena guerra de pujas
+  const inputPrevio = document.getElementById("monto");
+  const montoTecleado = inputPrevio ? inputPrevio.value : null;
+  const teniaFoco = inputPrevio && document.activeElement === inputPrevio;
+  const fotos = a.fotos || [];
+  const main = fotos.length
+    ? `<img id="foto-main" src="${fotoURL(a, fotos[fotoSel], "1000x0")}" alt="${esc(a.titulo)}">`
+    : `<div class="noimg" style="display:flex;align-items:center;justify-content:center;height:100%;font-size:4rem;opacity:.3">🃏</div>`;
+  const thumbs = fotos.length > 1
+    ? `<div class="gal-thumbs">${fotos.map((f, i) =>
+        `<img src="${fotoURL(a, f, "300x300")}" data-i="${i}" class="${i === fotoSel ? "sel" : ""}" alt="">`).join("")}</div>`
+    : "";
+
+  const precio = a.num_pujas > 0 ? a.precio_actual : null;
+  const siguiente = a.num_pujas > 0 ? a.precio_actual + a.incremento : a.monto_inicio;
+
+  document.getElementById("cuerpo").innerHTML = `
+  <div class="card" style="margin-top:16px">
+    <div class="gal-main">${main}</div>
+    ${thumbs}
+    <div class="row spread" style="margin-top:12px">
+      <span class="num-chip">SUBASTA ${numFmt(a.numero)}</span>
+      <span class="badge">${esc(a.estado_carta)}</span>
+    </div>
+    <h1 style="margin:.3em 0">${esc(a.titulo)}</h1>
+    ${a.notas ? `<p class="muted">${esc(a.notas)}</p>` : ""}
+    <p id="chip-vendedor" class="muted" style="font-size:.86rem"></p>
+    <div class="row spread" style="margin-top:8px">
+      <div>
+        <small class="muted">${precio !== null ? "Puja actual" : "Inicia en"}</small>
+        <div style="font-size:1.7rem;font-weight:800;color:var(--accent)">${mxn(precio !== null ? precio : a.monto_inicio)}</div>
+        <small class="muted">${a.num_pujas} puja${a.num_pujas === 1 ? "" : "s"} · incremento mínimo ${mxn(a.incremento)}</small>
+        ${anclaValor(a, precio !== null ? precio : a.monto_inicio)}
+      </div>
+      <div class="center">
+        <small class="muted">${activa ? "Cierra en" : "Estado"}</small><br>
+        ${activa
+          ? `<span id="cd" class="countdown big"></span><br><small class="muted">Término: ${fechaLarga(a.ends_at)}</small>`
+          : badgeSubasta(a.status)}
+        <div id="urgencia" style="margin-top:4px"></div>
+      </div>
+    </div>
+    <div id="aviso-ext"></div>
+    ${activa ? zonaPuja(siguiente) : resultado(a)}
+  </div>
+
+  <div class="card">
+    <h2>Historial de pujas</h2>
+    <small class="muted">Público, con alias (regla 15). La hora oficial es la del servidor.</small>
+    <div id="historial" style="margin-top:8px"><p class="muted">Cargando…</p></div>
+  </div>
+
+  <p class="center muted" style="font-size:.85rem">
+    Anti-snipe: una puja en los últimos ${Math.round((INFO.antisnipe?.ventana || 180) / 60)} min mueve el cierre
+    ${Math.round((INFO.antisnipe?.extension || 180) / 60)} min (tope ${Math.round((INFO.antisnipe?.tope || 1800) / 60)} min).
+    <a href="/reglas.html">Reglas completas</a>
+  </p>
+
+  ${esRoot() ? `<p class="center" style="margin-top:10px;font-size:.85rem">
+    <a href="#" id="precio-vivo" class="muted">💎 Precio de mercado ahora</a><span id="precio-vivo-res" class="muted"></span>
+  </p>` : ""}
+
+  ${esRoot() && !activa ? `<p class="center" style="margin-top:14px">
+    <a href="/mod.html#exp=${a.id}" class="btn sec">🧾 Ver el expediente del dinero</a>
+  </p>
+  <p class="center" style="margin-top:10px">
+    <a href="#" id="borrar-subasta" class="muted" style="font-size:.8rem">🗑️ Eliminar esta subasta y todo su rastro</a>
+  </p>` : ""}`;
+
+  const btnBorrar = document.getElementById("borrar-subasta");
+  if (btnBorrar) btnBorrar.onclick = (ev) => { ev.preventDefault(); borrarSubasta(); };
+  const btnPrecio = document.getElementById("precio-vivo");
+  if (btnPrecio) btnPrecio.onclick = precioVivo;
+
+  if (activa) {
+    montarCountdown(document.getElementById("cd"), a.ends_at, () => setTimeout(recargar, 4000));
+    pintarUrgencia(a);
+  }
+  document.querySelectorAll(".gal-thumbs img").forEach((img) => {
+    img.onclick = () => { fotoSel = +img.dataset.i; pintar(); pintarHistorial(_hist); cargarVendedor(); };
+  });
+  const form = document.getElementById("form-puja");
+  if (form) form.onsubmit = pujar;
+  document.querySelectorAll("[data-rapida]").forEach((b) => {
+    b.onclick = () => { document.getElementById("monto").value = b.dataset.rapida; };
+  });
+
+  // restaurar lo que el usuario estaba tecleando (si sigue siendo válido)
+  const inputNuevo = document.getElementById("monto");
+  if (inputNuevo && montoTecleado !== null) {
+    const n = parseInt(montoTecleado, 10);
+    if (Number.isFinite(n) && n >= parseInt(inputNuevo.min, 10)) {
+      inputNuevo.value = montoTecleado;
+    }
+    if (teniaFoco) inputNuevo.focus();
+  }
+}
+
+// Ancla de precio honesta: la referencia de mercado que el moderador fijó al
+// aprobar (base de la garantía del 65%). Ver la puja muy por debajo de ella
+// hace evidente la oportunidad — nudge sutil, con dato real, sin inventar nada.
+function anclaValor(a, precio) {
+  if (!a.valor_referencia || a.valor_referencia <= 0) return "";
+  const pct = Math.round((precio / a.valor_referencia) * 100);
+  if (pct >= 95) return ""; // ya no es ganga; no presionar de más
+  return `<div class="valor-ref" style="margin-top:6px">💎 Referencia de mercado <b>${mxn(a.valor_referencia)}</b> · la puja va en el <b>${pct}%</b></div>`;
+}
+
+// Urgencia REAL (nunca inventada): cuenta regresiva corta o subasta reñida.
+function pintarUrgencia(a) {
+  const cont = document.getElementById("urgencia");
+  if (!cont) return;
+  const rest = parseDT(a.ends_at).getTime() - ahoraServidor();
+  let html = "";
+  if (rest > 0 && rest < 60 * 60 * 1000) {
+    html += `<span class="badge urge pulse">⏰ Cierra pronto</span> `;
+  } else if (rest > 0 && rest < 12 * 3600 * 1000) {
+    html += `<span class="badge urge">Cierra hoy</span> `;
+  }
+  if (a.num_pujas >= 5) html += `<span class="badge hot">🔥 Reñida</span>`;
+  cont.innerHTML = html;
+}
+
+function zonaPuja(siguiente) {
+  if (!logueado()) {
+    return `<div class="btnrow"><button class="btn block" onclick="irLogin()">Entrar para pujar</button></div>
+      <p class="center muted" style="font-size:.85rem">Registro con tu WhatsApp, una sola vez.</p>`;
+  }
+  if (usuario().id === A.vendedor) {
+    return `<p class="center muted">Esta subasta es tuya — nadie puja en lo suyo (regla 15).</p>`;
+  }
+  if (A.lider === usuario().id) {
+    return `<p class="center" style="font-weight:700;color:var(--ok)">👑 Vas ganando con ${mxn(A.precio_actual)}. Si te sobrepujan, te avisamos aquí en vivo.</p>`;
+  }
+  const r1 = siguiente, r2 = siguiente + A.incremento, r3 = siguiente + 2 * A.incremento;
+  return `
+  <form id="form-puja" style="margin-top:12px">
+    <div class="row">
+      <button type="button" class="btn sm sec" data-rapida="${r1}">${mxn(r1)}</button>
+      <button type="button" class="btn sm sec" data-rapida="${r2}">${mxn(r2)}</button>
+      <button type="button" class="btn sm sec" data-rapida="${r3}">${mxn(r3)}</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="number" id="monto" min="${siguiente}" step="${A.incremento}" value="${siguiente}" required
+             style="flex:1;min-width:120px" inputmode="numeric">
+      <button class="btn cta-puja" id="btn-pujar">Pujar</button>
+    </div>
+    <p class="hint">Siguiente puja válida: ${mxn(siguiente)}. Esta subasta sube de
+    ${mxn(A.incremento)} en ${mxn(A.incremento)}. Tu puja es un compromiso de compra (regla 3).</p>
+  </form>`;
+}
+
+function resultado(a) {
+  if (a.status !== "cerrada") return "";
+  return a.num_pujas > 0
+    ? `<p class="center" style="margin-top:10px">🏁 Rematada en <b style="color:var(--accent)">${mxn(a.precio_actual)}</b></p>`
+    : `<p class="center muted" style="margin-top:10px">Cerró sin pujas.</p>`;
+}
+
+let _hist = [];
+function pintarHistorial(items) {
+  _hist = items;
+  const cont = document.getElementById("historial");
+  if (!cont) return;
+  if (!items.length) { cont.innerHTML = `<p class="muted">Sé el primero en pujar.</p>`; return; }
+  const mod = esMod();
+  cont.innerHTML = items.map((b, i) => {
+    if (b.anulada) {
+      return `<div class="bidrow" style="opacity:.55">
+        <span class="who" style="text-decoration:line-through">${esc(b.alias || "Usuario")}</span>
+        <small class="muted">anulada${b.anulada_motivo ? ": " + esc(b.anulada_motivo) : ""}</small>
+        <span class="amt" style="text-decoration:line-through">${mxn(b.monto)}</span>
+      </div>`;
+    }
+    return `<div class="bidrow ${i === 0 ? "lead" : ""}">
+      <span class="who">${i === 0 ? "👑 " : ""}${esc(b.alias || "Usuario")}</span>
+      <small class="muted">${fecha(b.created)}${mod ? ` · <a href="#" onclick="anularPuja('${b.id}');return false" style="color:var(--accent)">anular</a>` : ""}</small>
+      <span class="amt">${mxn(b.monto)}</span>
+    </div>`;
+  }).join("");
+}
+
+async function cargarHistorial() {
+  const r = await pb.collection("bids").getList(1, 50, {
+    filter: `auction = "${A.id}"`, sort: "-monto",
+  });
+  pintarHistorial(r.items);
+}
+
+// Precio de mercado en vivo sin salir de la subasta (solo root): reutiliza la
+// ruta 💎 del panel. Compara la puja actual contra el mercado de HOY — el
+// valor de referencia quedó congelado al aprobar y el mercado se mueve.
+async function precioVivo(ev) {
+  ev.preventDefault();
+  const res = document.getElementById("precio-vivo-res");
+  if (res.innerHTML) { res.innerHTML = ""; return; }
+  res.innerHTML = " · consultando…";
+  try {
+    const r = await pb.send(`/api/x/mod/precio?q=${encodeURIComponent(A.titulo)}`, {});
+    if (!r.encontrado) { res.innerHTML = ` · 🤷 ${esc(r.motivo || "sin resultado")}`; return; }
+    const actual = A.num_pujas > 0 ? A.precio_actual : A.monto_inicio;
+    const pct = r.mxn > 0 ? Math.round((actual / r.mxn) * 100) : 0;
+    // La edición sale a la vista: el mismo nombre cambia de precio según la
+    // impresión, y si el título trae "(C21)" la consulta ya fue a esa.
+    res.innerHTML = ` · <b>${esc(r.nombre)}</b>` +
+      (r.set ? ` <small>${esc(r.set)}${r.set_code ? ` (${esc(r.set_code)})` : ""}${r.es_foil ? " ✨foil" : ""}</small>` : "") +
+      `: $${r.usd} USD ≈ <b>${mxn(r.mxn)}</b>` +
+      ` — la puja va al <b>${pct}%</b> del mercado` +
+      (A.valor_referencia > 0 ? ` <small>(ref congelada: ${mxn(A.valor_referencia)})</small>` : "");
+  } catch (err) {
+    res.innerHTML = ` · ${esc(errMsg(err))}`;
+  }
+}
+
+// Borrado de raíz, para sacar las pruebas de en medio antes del lanzamiento.
+// No es "cancelar" (eso avisa a los postores y deja rastro): esto desaparece
+// la subasta, sus pujas, sus órdenes y sus payouts. De ahí la doble pregunta.
+async function borrarSubasta() {
+  if (!confirm(`¿Eliminar la subasta ${numFmt(A.numero) || "(sin número)"} "${A.titulo}"?\n\n` +
+    `Se borran también sus pujas, órdenes y payouts. Esto NO se puede deshacer.`)) return;
+  if (!confirm("Última confirmación: se va para siempre.")) return;
+  try {
+    const r = await pb.send(`/api/x/mod/subastas/${A.id}/eliminar`, { method: "POST", body: {} });
+    toast(`Eliminada (${r.pujas} pujas, ${r.ordenes} órdenes) ✓`);
+    setTimeout(() => { location.href = "/"; }, 1000);
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function anularPuja(id) {
+  const motivo = prompt("Motivo de la anulación (queda público, tachado en el historial):");
+  if (!motivo) return;
+  try {
+    await pb.send(`/api/x/mod/pujas/${id}/anular`, { method: "POST", body: { motivo } });
+    toast("Puja anulada; precio recalculado ✓");
+    recargar();
+  } catch (err) { toast(errMsg(err), true); }
+}
+
+async function pujar(ev) {
+  ev.preventDefault();
+  const btn = document.getElementById("btn-pujar");
+  const monto = parseInt(document.getElementById("monto").value, 10);
+
+  // Aviso inmediato si el monto no cae en la escalera de ESTA subasta
+  // (mismo criterio que valida el servidor), sin esperar el viaje de ida y vuelta
+  const minimo = A.num_pujas > 0 ? A.precio_actual + A.incremento : A.monto_inicio;
+  if (!Number.isFinite(monto) || monto < minimo) {
+    toast(`La puja mínima válida es ${mxn(minimo)}.`, true);
+    return;
+  }
+  if (A.incremento > 0 && (monto - A.monto_inicio) % A.incremento !== 0) {
+    toast(`Esta subasta sube de ${mxn(A.incremento)} en ${mxn(A.incremento)}: prueba con ${mxn(minimo)} o ${mxn(minimo + A.incremento)}.`, true);
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const r = await pb.send(`/api/x/subastas/${A.id}/pujar`, { method: "POST", body: { monto } });
+    toast(r.extendida ? `Puja de ${mxn(monto)} registrada — ¡cierre extendido 3 min! ⏱` : `Puja de ${mxn(monto)} registrada ✓`);
+  } catch (err) {
+    // Primera vez en esta tienda: hay que leer SUS reglas antes de pujar.
+    // No es un error del usuario, es un paso que le falta — así que se le
+    // enseña el reglamento y, si acepta, la puja sale sola.
+    // 428 = "te falta aceptar el reglamento de esta tienda". El status es la
+    // señal; la zona la sacamos de la propia subasta.
+    if (err && err.status === 428 && A.zona) {
+      const acepto = await pedirAceptarZona({ zona: A.zona });
+      if (acepto) {
+        btn.disabled = false;
+        return pujar(ev);
+      }
+    } else {
+      toast(errMsg(err), true);
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// El reglamento de la tienda, antes de la primera puja ahí. Devuelve true si
+// lo aceptó (y entonces se reintenta la puja).
+async function pedirAceptarZona(d) {
+  let z = {};
+  try {
+    const r = await (await fetch("/api/x/zonas")).json();
+    z = (r.zonas || []).find((x) => x.id === d.zona) || {};
+  } catch (_) { /* sin catálogo se muestra lo mínimo */ }
+
+  const dlg = document.createElement("dialog");
+  dlg.innerHTML = `
+    <h3>📜 Reglas de ${esc(z.nombre || "esta tienda")}</h3>
+    <p class="hint">Es la primera vez que operas aquí. Cada tienda tiene sus propias
+      condiciones y necesitas aceptarlas antes de pujar.</p>
+    <div class="card flat">
+      <p>📍 Se entrega y se paga en <b>${esc(z.tienda || "")}</b>${z.horario ? ` · ${esc(z.horario)}` : ""}
+        ${z.direccion ? `<br><small class="muted">${esc(z.direccion)}</small>` : ""}</p>
+      <p>💰 Comisión: <b>${z.comision_pct || 8} %</b> del precio final (la paga quien vende)<br>
+        ⏱ Plazos: <b>${z.dias_carton || 7} días</b> para llevar el cartón · <b>${z.dias_pago || 7} días</b> para pagar</p>
+      ${z.reglas_extra ? `<div class="mini">${z.reglas_extra}</div>` : ""}
+      <p class="mini muted">Aplica además el <a href="/reglas.html" target="_blank">reglamento general</a>
+        y el aviso de privacidad. Versión ${esc(z.version || "")}.</p>
+    </div>
+    <div class="btnrow">
+      <button class="btn" id="acepto-zona">Acepto y sigo pujando</button>
+      <button class="btn sec" id="cancelo-zona">Ahora no</button>
+    </div>`;
+  document.body.appendChild(dlg);
+  dlg.showModal();
+
+  return await new Promise((resolve) => {
+    dlg.querySelector("#cancelo-zona").onclick = () => { dlg.close(); dlg.remove(); resolve(false); };
+    dlg.querySelector("#acepto-zona").onclick = async () => {
+      try {
+        await pb.send(`/api/x/zonas/${d.zona}/aceptar`, { method: "POST", body: {} });
+        dlg.close(); dlg.remove();
+        toast("Reglamento aceptado ✓");
+        resolve(true);
+      } catch (e2) {
+        toast(errMsg(e2), true);
+        dlg.close(); dlg.remove();
+        resolve(false);
+      }
+    };
+  });
+}
+
+let _vendedorHtml = "";
+async function cargarVendedor() {
+  try {
+    if (!_vendedorHtml) {
+      const v = await pb.send(`/api/x/vendedor/${A.vendedor}`, {});
+      _vendedorHtml = `🃏 Vendedor: <b>${esc(v.alias)}</b>` +
+        (v.entregadas ? ` · <span style="color:var(--ok)">✅ ${v.entregadas} entregada${v.entregadas === 1 ? "" : "s"}</span>` : " · sin ventas aún") +
+        (v.canceladas_sin_carton ? ` · <span style="color:var(--warn)">⚠️ ${v.canceladas_sin_carton} sin entregar cartón</span>` : "");
+    }
+    const chip = document.getElementById("chip-vendedor");
+    if (chip) chip.innerHTML = _vendedorHtml;
+  } catch (_) { /* opcional */ }
+}
+
+async function recargar() {
+  try {
+    A = await pb.collection("auctions").getOne(A.id);
+    pintar();
+    cargarHistorial();
+    cargarVendedor();
+  } catch (_) { /* red */ }
+}
+
+iniciar("index", async () => {
+  const q = new URLSearchParams(location.search);
+  if (q.get("id")) {
+    A = await pb.collection("auctions").getOne(q.get("id"));
+  } else if (q.get("n")) {
+    // Enlace legado (/s/047): cada tienda lleva su propia serie, así que un
+    // número suelto puede coincidir en varias. Se ancla a la tienda de casa,
+    // que es donde se publicaron los enlaces que traen número.
+    const zs = await fetch("/api/x/zonas").then((r) => r.json()).catch(() => ({ zonas: [] }));
+    const casa = (zs.zonas || [])[0];
+    const n = parseInt(q.get("n"), 10);
+    A = await pb.collection("auctions").getFirstListItem(
+      casa ? `numero = ${n} && zona = "${casa.id}"` : `numero = ${n}`);
+  } else {
+    location.href = "/"; return;
+  }
+  document.title = `${numFmt(A.numero)} ${A.titulo} — Subastas de Cartón`;
+  pintar();
+  await cargarHistorial();
+  cargarVendedor();
+
+  // En vivo (SSE): la subasta (precio, extensión anti-snipe) y las pujas
+  pb.collection("auctions").subscribe(A.id, (ev) => {
+    const antes = A.ends_at;
+    A = ev.record;
+    const cd = document.getElementById("cd");
+    if (cd && A.status === "activa") cd.dataset.ends = A.ends_at;
+    if (antes !== A.ends_at && A.status === "activa") {
+      const av = document.getElementById("aviso-ext");
+      if (av) av.innerHTML = `<p class="center" style="color:var(--accent);font-weight:700">⏱ Cierre extendido por puja de último minuto (anti-snipe)</p>`;
+    }
+    pintar();
+    cargarVendedor(); // el historial llega por la suscripción de bids (evita doble fetch)
+  });
+  // Filtro del lado del servidor: cada espectador recibe SOLO las pujas de
+  // esta subasta, no las de todas las activas
+  pb.collection("bids").subscribe("*", (ev) => {
+    if (ev.record.auction === A.id) cargarHistorial();
+  }, { filter: `auction = "${A.id}"` });
+});
+</script>
+</body>
+</html>
